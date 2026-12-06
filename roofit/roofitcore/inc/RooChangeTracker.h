@@ -27,7 +27,7 @@ public:
   RooChangeTracker(const char *name, const char *title, const RooArgSet& trackSet, bool checkValues=false) ;
 
   RooChangeTracker(const RooChangeTracker& other, const char* name = nullptr);
-  TObject* clone(const char* newname) const override { return new RooChangeTracker(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooChangeTracker(*this, newname); }
 
   bool hasChanged(bool clearState) ;
 
@@ -42,7 +42,7 @@ protected:
   std::vector<Int_t>    _catRef ;    ///< Reference values for categories
   bool       _checkVal = false;           ///< Check contents as well if true
 
-  bool        _init = false; //!
+  bool        _init = false; ///<!
 
   double evaluate() const override { return 1 ; }
 

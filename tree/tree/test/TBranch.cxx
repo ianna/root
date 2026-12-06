@@ -1,6 +1,8 @@
 #include "TFile.h"
 #include "TTree.h"
 #include "TBranch.h"
+#include "TInterpreter.h"
+#include "TMemFile.h"
 #include "TRandom.h"
 
 #include "gtest/gtest.h"
@@ -185,8 +187,13 @@ bool nocomp(int mode = 0)
    filename += mode;
    filename += ".root";
 
-   // create a new file
+   #ifdef R__HAS_ZLIB_NG
+   // At compression level 1, in some occasions, zlib-ng can decide not to compress
+   // a buffer if it estimates that it's not worth it.
+   TFile *f_write = TFile::Open(filename, "recreate", "", 102);
+   #else
    TFile *f_write = TFile::Open(filename, "recreate", "", 101);
+   #endif
 
    if (mode == 1)
       f_write->cd();                 // Create regular TTree.
@@ -229,4 +236,17 @@ TEST_F(TBranchTest, branchInheritsCompression)
 {
    for(int mode = 4; mode >= 0; --mode)
       ASSERT_TRUE(nocomp(mode)) << "Failed for mode: " << mode;
+}
+
+namespace EnumsParametersNamespace {enum class MyEnum { ZERO, ONE }; template <MyEnum T> class MyClass {};}
+TEST(TBranch, EnumsParameters)
+{
+   auto code = "namespace EnumsParametersNamespace {enum class MyEnum { ZERO, ONE }; template <MyEnum T> class MyClass {};}";
+   gInterpreter->Declare(code);
+   auto e = new EnumsParametersNamespace::MyClass<EnumsParametersNamespace::MyEnum::ZERO>();
+   auto file = std::make_unique<TMemFile>("init.root", "RECREATE");
+   auto tree = std::make_unique<TTree>("init", "init tree");
+   const auto bName = "EnumsParametersNamespace::MyClass<EnumsParametersNamespace::MyEnum::ZERO>";
+   auto branch = tree->Branch(bName, bName, &e);
+   ASSERT_NE(branch, nullptr);
 }

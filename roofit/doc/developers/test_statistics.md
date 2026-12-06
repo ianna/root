@@ -56,7 +56,7 @@ These option-methods are:
 - `NLLFactory::ExternalConstraints(const RooArgSet &externalconstraints)`: Initialized with a `RooArgSet` of external constraint pdfs, i.e. constraints not necessarily in the pdf itself. These are always added to the subsidiary likelihood.
 - `NLLFactory::GlobalObservables(const RooArgSet &globalObservables)`: Initialized with a `RooArgSet` of observables that have a constant value, independent of the dataset events. Pdf components dependent on these alone are added to the subsidiary likelihood. \note This overrides all other likelihood parameters (like those passed as `ConstrainedParameters`) if present.
 - `NLLFactory::GlobalObservablesTag(const char *globalObservablesTag)`: a string argument can be given, which should be set as attribute in any pdf component to indicate that it is a global observable. Can be used instead of or in addition to a `GlobalObservables` argument.
-- `NLLFactory::EvalBackend(RooFit::EvalBackend evalBackend)`: pass in the enum class that determines which back-end to use for RooFit pdf calculation, like the CPU vectorization enabled back-end, the legacy non-vectorized one or the GPU back-end. \note This is a different set of back-ends than those mentioned below under [Calculators](#calculators) which are independent of the `TestStatistics`/`MultiProcess` framework described in this document.
+- `NLLFactory::EvalBackend(RooFit::EvalBackend evalBackend)`: pass in the enum class that determines which back-end to use for RooFit pdf calculation, like the CPU vectorization enabled back-end or the GPU back-end. \note This is a different set of back-ends than those mentioned below under [Calculators](#calculators) which are independent of the `TestStatistics`/`MultiProcess` framework described in this document.
 
 Using these parameters, creating a likelihood of a simultaneous pdf (i.e. a `RooSimultaneous`) with constrained terms and global observables can be done with:
 
@@ -147,37 +147,6 @@ Make sure to also try the alternative calculation backends from the `RooFit::Eva
 It will depend on your use-case which combination of options gives you the best computational performance.
 
 
-## Constant term optimization
-The `RooAbsTestStatistic` based classes not only combine statistics and calculation, but also constant term optimization routines.
-These can be run on PDFs and datasets before starting a fit.
-They search the calculation graph for parts that are independent of the fit parameters, precalculates them, and adds them to (a clone of) the dataset so that these values can be used during calculation.
-
-In `RooFit::TestStatistics`, we separated this functionality out into the `ConstantTermsOptimizer` class.
-In fact, it is not so much a class, as it is a collection of static functions that can be applied to any combination of pdf and dataset.
-This class does essentially the same as `constOptimizeTestStatistic` did on a `RooNLLVar`, except that it has been factored out into a separate class.
-
-### Usage example: apply constant term optimization on pdf and dataset inside a likelihood
-Applying the default `ConstantTermsOptimizer` optimization routines on the pdf and dataset inside a `RooAbsL` likelihood is as simple as:
-
-``` {.cpp}
-likelihood.constOptimizeTestStatistic();
-```
-This applies constant term optimization to the cloned pdf and dataset inside the likelihood object.
-It will not modify anything outside of the likelihood.
-
-Optimization can also be activated through the minimizer, which may be more familiar to most users.
-Given the `RooMinimizer` object `m` as defined in the example above, we can do:
-``` {.cpp}
-m.optimizeConst(2);
-```
-
-For the adventurous user, it is also possible to apply constant term optimization to a pdf and dataset directly without needing a likelihood object, e.g. given some `RooArgSet` set of observables `normSet`:
-``` {.cpp}
-bool applyTrackingOpt = true;
-ConstantTermsOptimizer::enableConstantTermsOptimization(&pdf, &normSet, dataset, applyTrackingOpt);
-```
-We refer to RooFit documentation for more about "tracking optimization" which can be enabled or disabled using the final boolean parameter.
-
 ## Load balancing options
 
 A number of calculation strategy options are available to tune load balancing.
@@ -205,7 +174,7 @@ Splitting in a lower number of larger parts thus minimizes the total overhead ti
 However, increasing the number of parts may improve load balancing, which could lead to lower total runtimes.
 
 With this in mind, there are two ways of splitting the likelihood: we can split into (blocks of) events and can split `RooSumL` likelihoods into (groups of) components.
-When splitting over events, this class emulates the existing `NumCPU(>1)` functionality of the `RooAbsTestStatistic` tree, which was implemented based on `RooRealMPFE`.
+When splitting over events, this class emulates the `NumCPU(>1)` multiprocessing of the legacy `RooAbsTestStatistic` classes, which were implemented based on `RooRealMPFE` and removed in ROOT 6.44.
 
 By default, `LikelihoodJob` will split over components, making every component a single worker task.
 To reduce the number of (groups of) components, set `RooFit::MultiProcess::Config::LikelihoodJob::defaultNComponentTasks` to a different desired number of tasks.

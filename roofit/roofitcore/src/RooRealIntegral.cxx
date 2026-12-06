@@ -42,11 +42,11 @@ integration is performed in the various implementations of the RooAbsIntegrator 
 #include <RooNumIntFactory.h>
 #include <RooRealBinding.h>
 #include <RooSuperCategory.h>
-#include <RooTrace.h>
+#include <RooFitImplHelpers.h>
 
 #include <iostream>
 #include <memory>
-
+#include <unordered_map>
 
 namespace {
 
@@ -131,14 +131,26 @@ void addParameterToServers(RooAbsReal const &function, RooAbsArg &leaf, std::vec
 enum class MarkedState { Dependent, Independent, AlreadyAdded };
 
 /// Mark all args that recursively are value clients of "dep".
-void unmarkDepValueClients(RooAbsArg const &dep, RooArgSet const &args, std::vector<MarkedState> &marked)
+void unmarkDepValueClients(RooAbsArg const &dep, std::unordered_map<RooAbsArg const *, std::size_t> const &indexMap,
+                           std::vector<MarkedState> &marked)
 {
-   assert(args.size() == marked.size());
-   auto index = args.index(dep);
-   if (index >= 0) {
-      marked[index] = MarkedState::Dependent;
-      for (RooAbsArg *client : dep.valueClients()) {
-         unmarkDepValueClients(*client, args, marked);
+   auto found = indexMap.find(&dep);
+   if (found == indexMap.end())
+      return;
+   marked[found->second] = MarkedState::Dependent;
+
+   // Iterative depth-first traversal of the value clients within the
+   // computation graph, visiting every arg at most once.
+   std::vector<RooAbsArg const *> stack{&dep};
+   while (!stack.empty()) {
+      RooAbsArg const *arg = stack.back();
+      stack.pop_back();
+      for (RooAbsArg *client : arg->valueClients()) {
+         auto foundClient = indexMap.find(client);
+         if (foundClient != indexMap.end() && marked[foundClient->second] != MarkedState::Dependent) {
+            marked[foundClient->second] = MarkedState::Dependent;
+            stack.push_back(client);
+         }
       }
    }
 }
@@ -154,6 +166,19 @@ getValueAndShapeServers(RooAbsReal const &function, RooArgSet const &depList, co
    RooArgSet allArgs{allArgsList};
    allArgs.sortTopologically();
 
+   // Maps from arg to index in allArgs for constant-time lookups. Two maps,
+   // because the graph can contain same-name instances (e.g. cloned sub-trees
+   // from projections): dependent client chains are matched by instance,
+   // while the final server matching is done by name.
+   std::unordered_map<RooAbsArg const *, std::size_t> indexMap;
+   std::unordered_map<TNamed const *, std::size_t> indexMapByName;
+   indexMap.reserve(allArgs.size());
+   indexMapByName.reserve(allArgs.size());
+   for (std::size_t i = 0; i < allArgs.size(); ++i) {
+      indexMap.emplace(allArgs[i], i);
+      indexMapByName.emplace(allArgs[i]->namePtr(), i);
+   }
+
    // Figure out what are all the value servers only
    RooArgList allValueArgsList;
    function.treeNodeServerList(&allValueArgsList, nullptr, true, true, /*valueOnly=*/true, false);
@@ -161,7 +186,10 @@ getValueAndShapeServers(RooAbsReal const &function, RooArgSet const &depList, co
 
    // All "marked" args will be added as value servers to the integral
    std::vector<MarkedState> marked(allArgs.size(), MarkedState::Independent);
-   marked.back() = MarkedState::Dependent; // We don't want to consider the function itself
+   // We don't want to consider the function itself
+   if (auto foundFunc = indexMap.find(&function); foundFunc != indexMap.end()) {
+      marked[foundFunc->second] = MarkedState::Dependent;
+   }
 
    // Mark all args that are (indirect) value servers of the integration
    // variable or the integration variable itself. If something was marked,
@@ -169,7 +197,7 @@ getValueAndShapeServers(RooAbsReal const &function, RooArgSet const &depList, co
    // add it to the server list.
    for (RooAbsArg *dep : depList) {
       if (RooAbsArg *depInArgs = allArgs.find(dep->GetName())) {
-         unmarkDepValueClients(*depInArgs, allArgs, marked);
+         unmarkDepValueClients(*depInArgs, indexMap, marked);
          addObservableToServers(function, *depInArgs, serversToAdd, rangeName);
       }
    }
@@ -179,10 +207,10 @@ getValueAndShapeServers(RooAbsReal const &function, RooArgSet const &depList, co
    for (std::size_t i = 0; i < allArgs.size(); ++i) {
       if (marked[i] == MarkedState::Dependent) {
          for (RooAbsArg *server : allArgs[i]->servers()) {
-            int index = allArgs.index(server->GetName());
-            if (index >= 0 && marked[index] == MarkedState::Independent) {
+            auto found = indexMapByName.find(server->namePtr());
+            if (found != indexMapByName.end() && marked[found->second] == MarkedState::Independent) {
                addParameterToServers(function, *server, serversToAdd, !allValueArgs.find(*server));
-               marked[index] = MarkedState::AlreadyAdded;
+               marked[found->second] = MarkedState::AlreadyAdded;
             }
          }
       }
@@ -276,7 +304,6 @@ Int_t RooRealIntegral::_cacheAllNDim(2) ;
 
 RooRealIntegral::RooRealIntegral()
 {
-  TRACE_CREATE;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -287,7 +314,7 @@ RooRealIntegral::RooRealIntegral()
 /// The other integrations are performed numerically. The optional
 /// config object prescribes how these numeric integrations are configured.
 ///
-/// \Note If pdf component selection was globally overridden to always include
+/// \note If pdf component selection was globally overridden to always include
 /// all components (either with RooAbsReal::globalSelectComp(bool) or a
 /// RooAbsReal::GlobalSelectComponentRAII), then any created integral will
 /// ignore component selections during its lifetime. This is especially useful
@@ -377,7 +404,7 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
   }
 
   if (!_facList.empty()) {
-    oocxcoutI(&function,Integration) << function.GetName() << ": Factorizing obserables are " << _facList << std::endl ;
+    oocxcoutI(&function,Integration) << function.GetName() << ": Factorizing observables are " << _facList << std::endl ;
   }
 
 
@@ -399,7 +426,12 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
   RooArgSet branchListVD;
   branchListVD.reserve(branchListVDAll.size());
   for (RooAbsArg *branch : branchListVDAll) {
-    if (branch != &function) branchListVD.add(*branch);
+    if (branch != &function) {
+      // The branchListVDAll is a RooArgList, so it's not de-duplicated yet.
+      // Add elements to the branchListVD with the "silent" flag, so it
+      // de-duplicates while adding without printing errors.
+      branchListVD.add(*branch, /*silent=*/true);
+    }
   }
 
   for (auto branch: branchList) {
@@ -458,7 +490,7 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
   }
 
   // Replace exclusive lvalue branch servers with lvalue branches
-  // WVE Don't do this for binned distributions - deal with this using numeric integration with transformed bin boundaroes
+  // WVE Don't do this for binned distributions - deal with this using numeric integration with transformed bin boundaries
   if (!exclLVServers.empty() && !function.isBinnedDistribution(exclLVBranches)) {
     intDepList.remove(exclLVServers) ;
     intDepList.add(exclLVBranches) ;
@@ -624,7 +656,6 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
     }
   }
 
-  TRACE_CREATE;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -694,11 +725,11 @@ bool RooRealIntegral::initNumIntegrator() const
     return false;
   }
 
-  cxcoutI(NumIntegration) << "RooRealIntegral::init(" << GetName() << ") using numeric integrator "
+  cxcoutI(NumericIntegration) << "RooRealIntegral::init(" << GetName() << ") using numeric integrator "
            << integratorName << " to calculate Int" << _intList << std::endl ;
 
   if (_intList.size()>3) {
-    cxcoutI(NumIntegration) << "RooRealIntegral::init(" << GetName() << ") evaluation requires " << _intList.size() << "-D numeric integration step. Evaluation may be slow, sufficient numeric precision for fitting & minimization is not guaranteed" << std::endl ;
+    cxcoutI(NumericIntegration) << "RooRealIntegral::init(" << GetName() << ") evaluation requires " << _intList.size() << "-D numeric integration step. Evaluation may be slow, sufficient numeric precision for fitting & minimization is not guaranteed" << std::endl ;
   }
 
   _restartNumIntEngine = false ;
@@ -716,7 +747,7 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
      _intList("!intList", this, other._intList),
      _anaList("!anaList", this, other._anaList),
      _jacList("!jacList", this, other._jacList),
-     _facList("!facList", this, other._facList),
+     _facList("!facList", "Variables independent of function", this, false, true),
      _function("!func", this, other._function),
      _iconfig(other._iconfig),
      _sumCat("!sumCat", this, other._sumCat),
@@ -724,6 +755,15 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
      _intOperMode(other._intOperMode),
      _rangeName(other._rangeName)
 {
+   // The factorized observables are clones owned by the original integral, so
+   // the copy needs its own clones to stay valid when the original is deleted.
+   for (RooAbsArg *arg : other._facList) {
+      removeServer(*arg, true);
+      std::unique_ptr<RooAbsArg> argClone{static_cast<RooAbsArg *>(arg->Clone())};
+      _facList.add(*argClone);
+      addOwnedComponents(std::move(argClone));
+   }
+
  if(other._funcNormSet) {
    _funcNormSet = std::make_unique<RooArgSet>();
    other._funcNormSet->snapshot(*_funcNormSet, false);
@@ -732,14 +772,12 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
  other._intList.snapshot(_saveInt) ;
  other._sumList.snapshot(_saveSum) ;
 
-  TRACE_CREATE;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
 RooRealIntegral::~RooRealIntegral()
 {
-  TRACE_DESTROY;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -809,28 +847,19 @@ double RooRealIntegral::evaluate() const
 
   case Hybrid:
     {
-      // Cache numeric integrals in >1d expensive object cache
-      RooDouble const* cacheVal(nullptr) ;
-      if ((_cacheNum && !_intList.empty()) || int(_intList.size())>=_cacheAllNDim) {
-        cacheVal = static_cast<RooDouble const*>(expensiveObjectCache().retrieveObject(GetName(),RooDouble::Class(),parameters()))  ;
-      }
-
-      if (cacheVal) {
-        retVal = *cacheVal ;
-   // std::cout << "using cached value of integral" << GetName() << std::endl ;
-      } else {
-
-
-        // Find any function dependents that are AClean
-        // and switch them temporarily to ADirty
-        bool origState = inhibitDirty() ;
-        setDirtyInhibit(true) ;
-
         // try to initialize our numerical integration engine
         if(!(_valid= initNumIntegrator())) {
           coutE(Integration) << ClassName() << "::" << GetName()
                              << ":evaluate: cannot initialize numerical integrator" << std::endl;
           return 0;
+        }
+
+        // Not clear why this is still needed
+        RooArgList serverList;
+        _function->treeNodeServerList(&serverList, nullptr, true, true, false, true);
+
+        for (auto *arg : serverList) {
+           arg->syncCache();
         }
 
         // Save current integral dependent values
@@ -840,22 +869,9 @@ double RooRealIntegral::evaluate() const
         // Evaluate sum/integral
         retVal = sum() ;
 
-
-        // This must happen BEFORE restoring dependents, otherwise no dirty state propagation in restore step
-        setDirtyInhibit(origState) ;
-
         // Restore integral dependent values
         _intList.assign(_saveInt) ;
         _sumList.assign(_saveSum) ;
-
-        // Cache numeric integrals in >1d expensive object cache
-        if ((_cacheNum && !_intList.empty()) || int(_intList.size())>=_cacheAllNDim) {
-          RooDouble* val = new RooDouble(retVal) ;
-          expensiveObjectCache().registerObject(_function->GetName(),GetName(),*val,parameters())  ;
-          //     std::cout << "### caching value of integral" << GetName() << " in " << &expensiveObjectCache() << std::endl ;
-        }
-
-      }
       break ;
     }
   case Analytic:
@@ -879,9 +895,7 @@ double RooRealIntegral::evaluate() const
       // integrated over later.
       assert(servers().size() == _facList.size() + 1);
 
-      //setDirtyInhibit(true) ;
       retVal= _function->getVal(actualFuncNormSet());
-      //setDirtyInhibit(false) ;
       break ;
     }
   }
@@ -1002,7 +1016,6 @@ const RooArgSet& RooRealIntegral::parameters() const
   if (!_params) {
     _params = std::make_unique<RooArgSet>("params") ;
 
-    RooArgSet params ;
     for (const auto server : _serverList) {
       if (server->isValueServer(*this)) _params->add(*server) ;
     }
@@ -1109,7 +1122,17 @@ Int_t RooRealIntegral::getCacheAllNumeric()
 std::unique_ptr<RooAbsArg>
 RooRealIntegral::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const
 {
-   return RooAbsReal::compileForNormSet(_funcNormSet ? *_funcNormSet : normSet, ctx);
+   if (!_funcNormSet) {
+      // Like in getVal(), the function is normalized over the variables in
+      // the normalization set that it depends on. For example, a pdf that is
+      // integrated over its own observables to get a yield coefficient of a
+      // RooAddPdf must not be normalized over the observables of the
+      // RooAddPdf.
+      RooArgSet funcNormSet;
+      _function->getObservables(&normSet, funcNormSet);
+      return RooAbsReal::compileForNormSet(funcNormSet, ctx);
+   }
+   return RooAbsReal::compileForNormSet(*_funcNormSet, ctx);
 }
 
 /// Sort numeric integration variables in summation and integration lists.

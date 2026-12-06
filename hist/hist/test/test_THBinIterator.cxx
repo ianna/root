@@ -176,7 +176,7 @@ TH1 *createTH3()
    int nbins = (fastMode) ? 100 : 500;
    if (printLevel)
       std::cout << "TH3 tests : create and fill 3d histogram with " << std::pow(nbins, 3) << " nbins" << std::endl;
-   auto h1 = new TH3D("h3", "h3", nbins, 0, 10, nbins, 0, 10, nbins, 0, 10);
+   auto h1 = new TH3D("h3_createTH3", "h3", nbins, 0, 10, nbins, 0, 10, nbins, 0, 10);
    const int n = nEvents;
    for (int i = 0; i < n; ++i) {
       double x = gRandom->Gaus(5, 2);
@@ -187,7 +187,7 @@ TH1 *createTH3()
    return h1;
 }
 
-// create a TH2Poly using teh TKDTree binning class
+// create a TH2Poly using the TKDTree binning class
 TH1 * createTH2Poly() {
    // generate multidim data
    const int n = nEvents;

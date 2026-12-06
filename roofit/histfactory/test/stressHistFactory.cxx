@@ -24,7 +24,7 @@
 #include <TFile.h>
 #include <TH1F.h>
 #include <TMath.h>
-#include <TMinuit.h>
+#include <TROOT.h>
 #include <TString.h>
 #include <TSystem.h>
 
@@ -155,9 +155,7 @@ public:
       }
       // build model using XML files
       gSystem->ChangeDirectory("../XML/");
-      // be sure libraries are found for running hist2workspace
-      gSystem->AddDynamicPath("$ROOTSYS/lib");
-      TString cmd = "$ROOTSYS/bin/hist2workspace config/Measurement.xml";
+      TString cmd = gROOT->GetBinDir() + "/hist2workspace config/Measurement.xml";
       int ret = gSystem->Exec(cmd);
       if (ret != 0) {
          Error("testCode", "Error running hist2workspace");
@@ -191,15 +189,17 @@ public:
          assert(pWS_XML->data("obsData"));
          if (!CompareData(*pWS_API->data("obsData"), *pWS_XML->data("obsData")))
             return false;
-      } else
+      } else {
          return false;
+      }
 
       if (pWS_API->data("asimovData")) {
          assert(pWS_XML->data("asimovData"));
          if (!CompareData(*pWS_API->data("asimovData"), *pWS_XML->data("asimovData")))
             return false;
-      } else
+      } else {
          return false;
+      }
 
       // compare sets of parameters
       if (pMC_API->GetParametersOfInterest()) {
@@ -208,8 +208,9 @@ public:
             Info("testCode", "comparing PoIs");
          if (!CompareParameters(*pMC_API->GetParametersOfInterest(), *pMC_XML->GetParametersOfInterest()))
             return false;
-      } else
+      } else {
          assert(!pMC_XML->GetParametersOfInterest());
+      }
 
       if (pMC_API->GetObservables()) {
          assert(pMC_XML->GetObservables());
@@ -217,8 +218,9 @@ public:
             Info("testCode", "comparing observables");
          if (!CompareParameters(*pMC_API->GetObservables(), *pMC_XML->GetObservables()))
             return false;
-      } else
+      } else {
          assert(!pMC_XML->GetObservables());
+      }
 
       if (pMC_API->GetGlobalObservables()) {
          assert(pMC_XML->GetGlobalObservables());
@@ -226,8 +228,9 @@ public:
             Info("testCode", "comparing global observables");
          if (!CompareParameters(*pMC_API->GetGlobalObservables(), *pMC_XML->GetGlobalObservables()))
             return false;
-      } else
+      } else {
          assert(!pMC_XML->GetGlobalObservables());
+      }
 
       if (pMC_API->GetConditionalObservables()) {
          assert(pMC_XML->GetConditionalObservables());
@@ -235,8 +238,9 @@ public:
             Info("testCode", "comparing conditional observables");
          if (!CompareParameters(*pMC_API->GetConditionalObservables(), *pMC_XML->GetConditionalObservables()))
             return false;
-      } else
+      } else {
          assert(!pMC_XML->GetConditionalObservables());
+      }
 
       if (pMC_API->GetNuisanceParameters()) {
          assert(pMC_XML->GetNuisanceParameters());
@@ -244,8 +248,9 @@ public:
             Info("testCode", "comparing nuisance parameters");
          if (!CompareParameters(*pMC_API->GetNuisanceParameters(), *pMC_XML->GetNuisanceParameters()))
             return false;
-      } else
+      } else {
          assert(!pMC_XML->GetNuisanceParameters());
+      }
 
       // compare pdfs
       assert(pMC_API->GetPdf() && pMC_XML->GetPdf());
@@ -428,24 +433,8 @@ private:
       pVars1->assign(*pVars2);
 
       // do the fit
-      std::string minimizerType = "Minuit2";
-      int prec = gErrorIgnoreLevel;
-      gErrorIgnoreLevel = kFatal;
-      if (gSystem->Load("libMinuit2") < 0)
-         minimizerType = "Minuit";
-      gErrorIgnoreLevel = prec;
-
-      std::unique_ptr<RooFitResult> r1{
-         rPDF1.fitTo(rTestData, Save(), PrintLevel(-1), Minimizer(minimizerType.c_str()))};
-      // L.M:  for minuit we need to rest otherwise fit could fail
-      if (minimizerType == "Minuit") {
-         if (gMinuit) {
-            delete gMinuit;
-            gMinuit = nullptr;
-         }
-      }
-      std::unique_ptr<RooFitResult> r2{
-         rPDF2.fitTo(rTestData, Save(), PrintLevel(-1), Minimizer(minimizerType.c_str()))};
+      std::unique_ptr<RooFitResult> r1{rPDF1.fitTo(rTestData, Save(), PrintLevel(-1))};
+      std::unique_ptr<RooFitResult> r2{rPDF2.fitTo(rTestData, Save(), PrintLevel(-1))};
 
       if (_verb > 0) {
          r1->Print("v");

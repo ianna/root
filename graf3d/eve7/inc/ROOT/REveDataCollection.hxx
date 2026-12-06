@@ -81,7 +81,7 @@ private:
 public:
    REveDataItemList(const std::string& n = "Items", const std::string& t = "");
    ~REveDataItemList() override {}
-   Int_t WriteCoreJson(nlohmann::json &cj, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &cj, Int_t rnr_offset) override;
 
    virtual void ItemChanged(REveDataItem *item);
    virtual void ItemChanged(Int_t idx);
@@ -132,7 +132,7 @@ public:
 
    void ReserveItems(Int_t items_size) { fItemList->fItems.reserve(items_size); }
    void AddItem(void *data_ptr, const std::string& n, const std::string& t);
-   void ClearItems() { fItemList->fItems.clear(); }
+   void ClearItems();
 
    Bool_t SingleRnrState() const override { return kTRUE; }
    Bool_t SetRnrState(Bool_t) override;
@@ -155,8 +155,8 @@ public:
    void *GetDataPtr(Int_t i) const { return  fItemList->fItems[i]->GetDataPtr(); }
    const REveDataItem* GetDataItem(Int_t i) const { return  fItemList->fItems[i]; }
 
-   void  StreamPublicMethods(nlohmann::json &cj) const;
-   Int_t WriteCoreJson(nlohmann::json &cj, Int_t rnr_offset) override;
+   void StreamPublicMethods(REveJson &cj) const;
+   Int_t WriteCoreJson(REveJson &cj, Int_t rnr_offset) override;
 
    void SetMainColor(Color_t) override;
 

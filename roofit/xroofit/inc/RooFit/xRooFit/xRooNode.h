@@ -197,7 +197,23 @@ public:
          return aa == bb;
       };
    };
-   auto begin() const -> xRooNodeIterator { return xRooNodeIterator(std::vector<std::shared_ptr<xRooNode>>::begin()); }
+   auto begin() const -> xRooNodeIterator
+   {
+      // this update is to resolve need for calling browse() before iterating, e.g.
+      //      for(auto a : xRooNode(b).browse()) ...
+      // can now become the more natural:
+      //      for(auto a : xRooNode(b)) ...
+      // but would still need e.g. xRooNode(s).browse().size() rather than xRooNode(s).size() which would give 0 for
+      // unpopulated case
+      static bool browseLock =
+         false; // need for blocking recursive calls to browse (since browse method uses the iterators)
+      if (!browseLock && get() && empty()) {
+         browseLock = true;
+         const_cast<xRooNode &>(*this).browse();
+         browseLock = false;
+      }
+      return xRooNodeIterator(std::vector<std::shared_ptr<xRooNode>>::begin());
+   }
    auto end() const -> xRooNodeIterator { return xRooNodeIterator(std::vector<std::shared_ptr<xRooNode>>::end()); }
 
    // needed in pyROOT to avoid it creating iterators that follow the 'get' to death
@@ -312,6 +328,9 @@ public:
    xRooNode datasets()
       const; // datasets corresponding to this pdf (parent nodes that do observable selections automatically applied)
 
+   xRooNode parents() const; // the clients of this node
+   xRooNode args() const;    // all the nodes underneath this node
+
    xRooNode Replace(const xRooNode &node); // use to replace a node in the tree at the location of this node
    xRooNode Remove(const xRooNode &child);
    xRooNode
@@ -322,10 +341,11 @@ public:
    xRooNode Vary(const xRooNode &child);
    xRooNode Constrain(const xRooNode &child);
 
-   xRooNode Combine(const xRooNode &rhs); // combine rhs with this node
+   xRooNode Combine(const xRooNode &rhs, bool silent = false); // combine rhs with this node
 
    xRooNode reduced(const std::string &range = "", bool invert = false)
       const; // return a node representing reduced version of this node, will use the SetRange to reduce if blank
+   xRooNode reduced(const std::function<bool(const xRooNode &)> selector) const;
 
    // following versions are for the menu in the GUI
    /** @private */
@@ -340,6 +360,8 @@ public:
    void _ShowVars_(bool set = true); // *TOGGLE* *GETTER=_IsShowVars_
    /** @private */
    bool _IsShowVars_() const;
+   /** @private */
+   void _SetAttribute_(const char *name, const char *value = nullptr); // *MENU*
 
    void SetHidden(bool set = true); // *TOGGLE* *GETTER=IsHidden
    bool IsHidden() const;
@@ -392,7 +414,8 @@ public:
    GetBinError(int bin, const xRooNode &fr = "", int nToys = 0, bool errorsHi = false, bool errorsLo = false) const;
    std::vector<double> GetBinErrors(int binStart = 1, int binEnd = 0, const xRooNode &fr = "", int nToys = 0,
                                     bool errorsHi = false, bool errorsLo = false) const;
-   std::pair<double, double> IntegralAndError(const xRooNode &fr = "", const char *rangeName = nullptr) const;
+   std::pair<double, double> IntegralAndError(const xRooNode &fr = "", const char *rangeName = nullptr, int nToys = 0,
+                                              bool errorsHi = false, bool errorsLo = false) const;
 
    std::vector<double> GetBinErrorsHi(int binStart = 1, int binEnd = 0, const xRooNode &fr = "", int nToys = 0) const
    {
@@ -413,10 +436,13 @@ public:
 
    // methods to access default content and error
    double GetContent() const { return GetBinContent(fBinNumber); }
-   double GetError(const xRooNode &fr = "") const
+   double GetError(const xRooNode &fr = "", int nToys = 0, bool errorsHi = false, bool errorsLo = false) const
    {
-      return (fBinNumber == -1) ? IntegralAndError(fr).second : GetBinError(fBinNumber, fr);
+      return (fBinNumber == -1) ? IntegralAndError(fr, "", nToys, errorsHi, errorsLo).second
+                                : GetBinError(fBinNumber, fr, nToys, errorsHi, errorsLo);
    }
+   double GetErrorHi(const xRooNode &fr = "", int nToys = 0) const { return GetError(fr, nToys, true, false); }
+   double GetErrorLo(const xRooNode &fr = "", int nToys = 0) const { return GetError(fr, nToys, false, true); }
    double GetData(const xRooNode &data = "obsData") { return GetBinData(fBinNumber, data); }
 
    // methods to access content and covariances of the CHILDREN of a node
@@ -441,13 +467,13 @@ public:
             int seed = 0); // generate a dataset from a pdf node using given fr - if none given will use current fit
 
    /** @private */
-   void _fit_(const char *constParValues = "", const char* options = ""); // *MENU*
+   void _fit_(const char *constParValues = "", const char *options = "GoF"); // *MENU*
    /** @private */
    void _generate_(const char *name = "", bool expected = false); // *MENU*
    /** @private */
    void _scan_(const char *what = "plr", double nToys = 0, const char *xvar = "", int nPointsX = 0, double lowX = 0,
                double highX = 0 /*, const char* yvar="", int nBinsY=0, double lowY=0, double highY=0*/,
-               const char *constParValues = "", const char* options = ""); // *MENU*
+               const char *constParValues = "", const char *options = ""); // *MENU*
    //    xRooNode fitTo(const char* datasetName) const;
    //    xRooNode fitTo(const xRooNode& _data) const;
    //    xRooNode generate(bool expected=false) const;
@@ -493,29 +519,29 @@ public:
    class InteractiveObject : public TQObject {
    public:
       void Interactive_PLLPlot(TVirtualPad *pad, TObject *obj, Int_t x, Int_t y);
-      ClassDef(InteractiveObject, 0)
+      ClassDefOverride(InteractiveObject, 0)
    };
    static InteractiveObject *gIntObj;
 
-   mutable std::shared_ptr<TObject> fComp; //!
+   mutable std::shared_ptr<TObject> fComp; ///<!
    int fTimes = 1;      // when the same comp appears multiple times in a parent node, this is increased to reflect that
    int fBinNumber = -1; // used by 'bin' nodes (a node that refers to a specific bin of a parent)
-   std::shared_ptr<xRooNode> fParent; //!
+   std::shared_ptr<xRooNode> fParent; ///<!
    std::string fFolder;               // folder to put this node in when 'organising' the parent
 
    void SetRange(const char *range, double low = std::numeric_limits<double>::quiet_NaN(),
                  double high = std::numeric_limits<double>::quiet_NaN()); // *MENU*
    const char *GetRange() const;
-   mutable std::string fRange; //! only here so can have char* GetRange return so can return nullptr for no range set
-                               //! (required for RooCategory)
+   mutable std::string fRange; ///<! only here so can have char* GetRange return so can return nullptr for no range set
+                               ///<! (required for RooCategory)
 
    mutable std::shared_ptr<TAxis>
-      fXAxis; //! appears that if was fXaxis then dialog box for SetXaxis will take as current value
+      fXAxis; ///<! appears that if was fXaxis then dialog box for SetXaxis will take as current value
 
    mutable bool fInterrupted = false;
 
    bool fAcquirer = false; // if true, when acquiring will go into objects memory rather than pass onto parent
-   std::shared_ptr<xRooNode> fProvider; //! like a parent but only for use by getObject
+   std::shared_ptr<xRooNode> fProvider; ///<! like a parent but only for use by getObject
 
    std::shared_ptr<xRooNode> parentPdf() const; // find first parent that is a pdf
 
@@ -531,10 +557,11 @@ public:
    ClassDefOverride(xRooNode, 0)
 };
 
-namespace cling {
-std::string printValue(const xRooNode *val);
-}
-
 END_XROOFIT_NAMESPACE
+
+
+namespace cling {
+std::string printValue(const XROOFIT_NAMESPACE_NAME::xRooNode *val);
+}
 
 #endif // include guard

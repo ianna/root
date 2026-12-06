@@ -148,7 +148,7 @@ ToyMCSampler::ToyMCSampler(TestStatistic &ts, Int_t ntoys)
 {
 
    //suppress messages for num integration of Roofit
-   RooMsgService::instance().getStream(1).removeTopic(RooFit::NumIntegration);
+   RooMsgService::instance().getStream(1).removeTopic(RooFit::NumericIntegration);
 
    AddTestStatistic(&ts);
 }
@@ -476,7 +476,7 @@ RooAbsData* ToyMCSampler::GenerateToyData(RooArgSet& paramPoint, double& weight,
 /// or whether it should use the expected number of events. It also takes
 /// into account the option to generate a binned data set (*i.e.* RooDataHist).
 
-std::unique_ptr<RooAbsData> ToyMCSampler::Generate(RooAbsPdf &pdf, RooArgSet &observables, const RooDataSet* protoData, int forceEvents) const {
+std::unique_ptr<RooAbsData> ToyMCSampler::Generate(RooAbsPdf &pdf, RooArgSet &observables, const RooAbsData* protoData, int forceEvents) const {
 
   if(fProtoData) {
     protoData = fProtoData;
@@ -491,7 +491,12 @@ std::unique_ptr<RooAbsData> ToyMCSampler::Generate(RooAbsPdf &pdf, RooArgSet &ob
   bool useMultiGen = (fUseMultiGen || fgAlwaysUseMultiGen) && !fNuisanceParametersSampler;
 
   if (events == 0) {
-    if (pdf.canBeExtended() && pdf.expectedEvents(observables) > 0) {
+    if (!pdf.canBeExtended() || pdf.expectedEvents(observables) <= 0) {
+      std::stringstream ss;
+      ss << "ToyMCSampler: Error : pdf is not extended and number of events per toy is zero";
+      oocoutE(nullptr,InputArguments) << ss.str() << std::endl;
+      throw std::runtime_error(ss.str());
+    }
       if(fGenerateBinned) {
         if(protoData) data = std::unique_ptr<RooDataSet>{pdf.generate(observables, AllBinned(), Extended(), ProtoData(*protoData, true, true))};
         else          data = std::unique_ptr<RooDataSet>{pdf.generate(observables, AllBinned(), Extended())};
@@ -513,12 +518,9 @@ std::unique_ptr<RooAbsData> ToyMCSampler::Generate(RooAbsPdf &pdf, RooArgSet &ob
 
         }
       }
-    } else {
-      oocoutE(nullptr,InputArguments)
-                << "ToyMCSampler: Error : pdf is not extended and number of events per toy is zero"
-                << std::endl;
-    }
-  } else {
+
+      return data;
+  }
     if (fGenerateBinned) {
       if(protoData) data = std::unique_ptr<RooDataSet>{pdf.generate(observables, events, AllBinned(), ProtoData(*protoData, true, true))};
       else          data = std::unique_ptr<RooDataSet>{pdf.generate(observables, events, AllBinned())};
@@ -539,7 +541,6 @@ std::unique_ptr<RooAbsData> ToyMCSampler::Generate(RooAbsPdf &pdf, RooArgSet &ob
         }
       }
     }
-  }
 
   return data;
 }

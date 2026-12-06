@@ -101,7 +101,6 @@ Fatal in <TProcessID::AddProcessID>: Maximum number of TProcessID (65535) has be
 #include "TError.h"
 #include "TBits.h"
 
-ClassImp(TRefArray);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// default constructor
@@ -342,13 +341,13 @@ void TRefArray::AddAtAndExpand(TObject *obj, Int_t idx)
       return;
    }
    if (idx-fLowerBound >= fSize)
-      Expand(TMath::Max(idx-fLowerBound+1, GrowBy(fSize)));
+      Expand(std::max(idx-fLowerBound+1, GrowBy(fSize)));
 
    // Check if the object can belong here
    Int_t uid;
    if (GetObjectUID(uid, obj, "AddAtAndExpand")) {
       fUIDs[idx-fLowerBound] = uid;   // NOLINT
-      fLast = TMath::Max(idx-fLowerBound, GetAbsLast());
+      fLast = std::max(idx-fLowerBound, GetAbsLast());
       Changed();
    }
 }
@@ -366,7 +365,7 @@ void TRefArray::AddAt(TObject *obj, Int_t idx)
    Int_t uid;
    if (GetObjectUID(uid, obj, "AddAt")) {
       fUIDs[idx-fLowerBound] = uid;
-      fLast = TMath::Max(idx-fLowerBound, GetAbsLast());
+      fLast = std::max(idx-fLowerBound, GetAbsLast());
       Changed();
    }
 }
@@ -386,7 +385,7 @@ Int_t  TRefArray::AddAtFree(TObject *obj)
             Int_t uid;
             if (GetObjectUID(uid, obj, "AddAtFree")) {
                fUIDs[i] = uid;    // NOLINT
-               fLast = TMath::Max(i, GetAbsLast());
+               fLast = std::max(i, GetAbsLast());
                Changed();
                return i+fLowerBound;
             }
@@ -406,7 +405,10 @@ TObject *TRefArray::After(const TObject *obj) const
    Int_t idx = IndexOf(obj) - fLowerBound;
    if (idx == -1 || idx == fSize-1) return nullptr;
 
-   return fPID->GetObjectWithID(fUIDs[idx+1]);
+   TObject *after = GetFromTable(idx + 1);
+   if (!after)
+      after = fPID->GetObjectWithID(fUIDs[idx + 1]);
+   return after;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -419,7 +421,10 @@ TObject *TRefArray::Before(const TObject *obj) const
    Int_t idx = IndexOf(obj) - fLowerBound;
    if (idx == -1 || idx == 0) return nullptr;
 
-   return fPID->GetObjectWithID(fUIDs[idx-1]);
+   TObject *before = GetFromTable(idx - 1);
+   if (!before)
+      before = fPID->GetObjectWithID(fUIDs[idx - 1]);
+   return before;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -569,7 +574,10 @@ void TRefArray::Streamer(TBuffer &R__b)
 
 TObject *TRefArray::First() const
 {
-   return fPID->GetObjectWithID(fUIDs[0]);
+   TObject *obj = GetFromTable(0);
+   if (!obj)
+      obj = fPID->GetObjectWithID(fUIDs[0]);
+   return obj;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -579,8 +587,11 @@ TObject *TRefArray::Last() const
 {
    if (fLast == -1)
       return nullptr;
-   else
-      return fPID->GetObjectWithID(fUIDs[GetAbsLast()]);
+
+   TObject *obj = GetFromTable(GetAbsLast());
+   if (!obj)
+      obj = fPID->GetObjectWithID(fUIDs[GetAbsLast()]);
+   return obj;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -845,7 +856,6 @@ Int_t TRefArray::BinarySearch(TObject *, Int_t)
 Iterator of object array.
 */
 
-ClassImp(TRefArrayIter);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create array iterator. By default the iteration direction

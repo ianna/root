@@ -14,50 +14,66 @@
 
 #include "TObject.h"
 
-#include <mutex>
+#include <algorithm>
+#include <atomic>
 #include <vector>
 
 #include "TGeoVolume.h"
 
 class TGeoMatrix;
 
-/////////////////////////////////////////////////////////////////////////////////
-//                                                                             //
-// TGeoPatternFinder - base finder class for patterns. A pattern is specifying //
-// a division type                                                             //
-//                                                                             //
-/////////////////////////////////////////////////////////////////////////////////
-
+/// base finder class for patterns. A pattern is specifying a division type
 class TGeoPatternFinder : public TObject {
+   static std::atomic<UInt_t> fgInstanceCount; //! source of monotonic per-object indices
+   UInt_t fIndex{fgInstanceCount++};           //! non-reused index of this finder into the per-thread vector
+   mutable std::atomic<Int_t> fGeneration{0};  //! bumped whenever the per-thread state must be rebuilt
+
 public:
    struct ThreadData_t {
-      TGeoMatrix *fMatrix; //! generic matrix
-      Int_t fCurrent;      //! current division element
-      Int_t fNextIndex;    //! index of next node
-
-      ThreadData_t();
-      ~ThreadData_t();
-
-   private:
-      ThreadData_t(const ThreadData_t &) = delete;
-      ThreadData_t &operator=(const ThreadData_t &) = delete;
+      // fMatrix is produced by the virtual CreateMatrix() and registered with (owned by) the
+      // geometry manager, so this struct does not own it. All members are trivially movable,
+      // which lets the slot live in a resizable thread_local vector.
+      TGeoMatrix *fMatrix{nullptr}; //! generic matrix (owned by TGeoManager)
+      Int_t fCurrent{-1};           //! current division element
+      Int_t fNextIndex{-1};         //! index of next node
+      Int_t fInitGen{-1};           //! generation this slot was last initialized for
    };
-   ThreadData_t &GetThreadData() const;
-   void ClearThreadData() const;
-   void CreateThreadData(Int_t nthreads);
+
+   /// Per-thread scratch state, owned by the calling thread and indexed by this finder.
+   /// Hot path: a TLS read plus an indexed load; the cold rebuild lives in InitThreadSlot().
+   /// The vector retains its high-water size until the owning thread exits.
+   ThreadData_t &GetThreadData() const
+   {
+      thread_local std::vector<ThreadData_t> tdata;
+      if (tdata.size() <= fIndex)
+         tdata.resize(std::max<size_t>(fgInstanceCount.load(std::memory_order_relaxed), fIndex + 1));
+      ThreadData_t &td = tdata[fIndex];
+      if (td.fInitGen != fGeneration.load(std::memory_order_acquire))
+         InitThreadSlot(td);
+      return td;
+   }
+   /// Invalidate the per-thread data. Each thread rebuilds its own slot lazily on next access,
+   /// so no cross-thread reach-in is needed.
+   void ClearThreadData() const { fGeneration.fetch_add(1, std::memory_order_release); }
+   /// No-op: this finder allocates its scratch state lazily for every calling thread.
+   void CreateThreadData(Int_t) {}
 
 protected:
-   enum EGeoPatternFlags { kPatternReflected = BIT(14), kPatternSpacedOut = BIT(15) };
+   void InitThreadSlot(ThreadData_t &td) const;
+   TGeoManager *GetOwnerManager() const { return fVolume ? fVolume->GetGeoManager() : nullptr; }
+   TGeoMatrix *GetOwnerIdentity() const;
+   void RegisterMatrix(TGeoMatrix *matrix) const;
+
+   enum EGeoPatternFlags {
+      kPatternReflected = BIT(14),
+      kPatternSpacedOut = BIT(15)
+   };
    Double_t fStep;      // division step length
    Double_t fStart;     // starting point on divided axis
    Double_t fEnd;       // ending point
    Int_t fNdivisions;   // number of divisions
    Int_t fDivIndex;     // index of first div. node
    TGeoVolume *fVolume; // volume to which applies
-
-   mutable std::vector<ThreadData_t *> fThreadData; //! Vector of thread private transient data
-   mutable Int_t fThreadSize;                       //! Size of the thread vector
-   mutable std::mutex fMutex;                       //! Mutex for thread data
 
 protected:
    TGeoPatternFinder(const TGeoPatternFinder &);
@@ -101,12 +117,7 @@ public:
    ClassDefOverride(TGeoPatternFinder, 4) // patterns to divide volumes
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternX - a X axis divison pattern                                //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a X axis divison pattern
 class TGeoTranslation;
 
 class TGeoPatternX : public TGeoPatternFinder {
@@ -136,12 +147,7 @@ public:
    ClassDefOverride(TGeoPatternX, 1) // X division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternY - a Y axis divison pattern                                //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a Y axis divison pattern
 class TGeoPatternY : public TGeoPatternFinder {
 public:
    // constructors
@@ -168,12 +174,7 @@ public:
    ClassDefOverride(TGeoPatternY, 1) // Y division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternZ - a Z axis divison pattern                                //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a Z axis divison pattern
 class TGeoPatternZ : public TGeoPatternFinder {
 public:
    // constructors
@@ -200,12 +201,7 @@ public:
    ClassDefOverride(TGeoPatternZ, 1) // Z division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternParaX - a X axis divison pattern for PARA shapes            //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a X axis divison pattern for PARA shapes
 class TGeoPatternParaX : public TGeoPatternFinder {
 public:
    // constructors
@@ -232,12 +228,7 @@ public:
    ClassDefOverride(TGeoPatternParaX, 1) // Para X division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternParaY - a Y axis divison pattern for PARA shapes            //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a Y axis divison pattern for PARA shapes
 class TGeoPatternParaY : public TGeoPatternFinder {
 private:
    // data members
@@ -267,12 +258,7 @@ public:
    ClassDefOverride(TGeoPatternParaY, 1) // Para Y division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternParaZ - a Z axis divison pattern for PARA shapes            //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a Z axis divison pattern for PARA shapes
 class TGeoPatternParaZ : public TGeoPatternFinder {
 private:
    // data members
@@ -303,12 +289,7 @@ public:
    ClassDefOverride(TGeoPatternParaZ, 1) // Para Z division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternTrapZ - a Z axis divison pattern for TRAP or GTRA shapes    //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a Z axis divison pattern for TRAP or GTRA shapes
 class TGeoPatternTrapZ : public TGeoPatternFinder {
 private:
    // data members
@@ -341,12 +322,7 @@ public:
    ClassDefOverride(TGeoPatternTrapZ, 1) // Trap od Gtra Z division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternCylR - a cylindrical R divison pattern                      //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a cylindrical R divison pattern
 class TGeoPatternCylR : public TGeoPatternFinder {
 public:
    // constructors
@@ -372,16 +348,11 @@ public:
    ClassDefOverride(TGeoPatternCylR, 1) // Cylindrical R division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternCylPhi - a cylindrical phi divison pattern                  //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a cylindrical phi divison pattern
 class TGeoPatternCylPhi : public TGeoPatternFinder {
 private:
    // data members
-   Double_t *fSinCos = nullptr; //![2*fNdivisions] table of sines/cosines
+   Double_t *fSinCos = nullptr; ///<![2*fNdivisions] table of sines/cosines
 
 protected:
    TGeoPatternCylPhi(const TGeoPatternCylPhi &pfc) : TGeoPatternFinder(pfc), fSinCos(pfc.fSinCos)
@@ -420,12 +391,7 @@ public:
    ClassDefOverride(TGeoPatternCylPhi, 1) // Cylindrical phi division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternSphR - a spherical R divison pattern                        //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a spherical R divison pattern
 class TGeoPatternSphR : public TGeoPatternFinder {
 public:
    // constructors
@@ -450,12 +416,7 @@ public:
    ClassDefOverride(TGeoPatternSphR, 1) // spherical R division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternSphTheta - a spherical theta divison pattern                //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a spherical theta divison pattern
 class TGeoPatternSphTheta : public TGeoPatternFinder {
 public:
    // constructors
@@ -480,15 +441,10 @@ public:
    ClassDefOverride(TGeoPatternSphTheta, 1) // spherical theta division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternSphPhi - a spherical phi divison pattern                    //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a spherical phi divison pattern
 class TGeoPatternSphPhi : public TGeoPatternFinder {
 private:
-   Double_t *fSinCos = nullptr; //! Sincos table
+   Double_t *fSinCos = nullptr; ///<! Sincos table
 
 protected:
    TGeoPatternSphPhi(const TGeoPatternSphPhi &pfc) = delete;
@@ -517,12 +473,7 @@ public:
    ClassDefOverride(TGeoPatternSphPhi, 1) // Spherical phi division pattern
 };
 
-////////////////////////////////////////////////////////////////////////////
-//                                                                        //
-// TGeoPatternHoneycomb - a divison pattern specialized for honeycombs    //
-//                                                                        //
-////////////////////////////////////////////////////////////////////////////
-
+/// a divison pattern specialized for honeycombs
 class TGeoPatternHoneycomb : public TGeoPatternFinder {
 private:
    // data members

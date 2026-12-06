@@ -17,10 +17,9 @@
 #include "TTVLVContainer.h"
 #include "TClonesArray.h"
 #include "TInterpreter.h"
-#include "snprintf.h"
 
+#include <cstdio>
 
-ClassImp(TTVRecord);
 
 /** \class TTVRecord
 I/O classes for TreeViewer session handling.
@@ -128,7 +127,6 @@ void TTVRecord::SaveSource(std::ofstream &out)
    }
 }
 
-ClassImp(TTVSession);
 
 /** \class TTVSession
 I/O classes for TreeViewer session handling.

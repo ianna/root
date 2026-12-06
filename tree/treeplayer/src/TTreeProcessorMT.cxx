@@ -10,7 +10,6 @@
  *************************************************************************/
 
 /** \class ROOT::TTreeProcessorMT
-    \ingroup Parallelism
     \brief A class to process the entries of a TTree in parallel.
 
 By means of its Process method, ROOT::TTreeProcessorMT provides a way to process the
@@ -24,6 +23,7 @@ of a ROOT::TThreadedObject, so that each thread works with its own TFile and TTr
 objects.
 */
 
+#include <cmath>
 #include <memory>
 
 #include "TROOT.h"

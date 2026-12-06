@@ -138,7 +138,7 @@ this process.
 ## An interactive session
 
   Provided that a geometry was successfully built and closed (for instance the
-previous example $ROOTSYS/tutorials/visualisation/geom/rootgeom.C ), the manager class will register
+previous example rootgeom.C ), the manager class will register
 itself to ROOT and the logical/physical structures will become immediately browsable.
 The ROOT browser will display starting from the geometry folder : the list of
 transformations and media, the top volume and the top logical node. These last
@@ -236,6 +236,7 @@ in order to enhance rays.
 \image html geom_random2.jpg
 */
 
+#include <atomic>
 #include <cstdlib>
 #include <iostream>
 #include <fstream>
@@ -276,6 +277,7 @@ in order to enhance rays.
 #include "TGeoBoolNode.h"
 #include "TGeoBuilder.h"
 #include "TVirtualGeoPainter.h"
+#include "TVirtualGeoChecker.h"
 #include "TPluginManager.h"
 #include "TVirtualGeoTrack.h"
 #include "TQObject.h"
@@ -285,14 +287,15 @@ in order to enhance rays.
 #include "TGeoRegion.h"
 #include "TGDMLMatrix.h"
 #include "TGeoOpticalSurface.h"
+#include "TGeoColorScheme.h"
 
 // statics and globals
 
 TGeoManager *gGeoManager = nullptr;
 
-ClassImp(TGeoManager);
-
-std::mutex TGeoManager::fgMutex;
+// Never destroyed: geometries left to TROOT::EndOfProcessCleanups() are deleted
+// after libGeom's static objects, and the destructor locks this mutex.
+std::mutex &TGeoManager::fgMutex = *new std::mutex;
 Bool_t TGeoManager::fgLock = kFALSE;
 Bool_t TGeoManager::fgLockNavigators = kFALSE;
 Int_t TGeoManager::fgVerboseLevel = 1;
@@ -304,6 +307,33 @@ UInt_t TGeoManager::fgExportPrecision = 17;
 TGeoManager::EDefaultUnits TGeoManager::fgDefaultUnits = TGeoManager::kRootUnits;
 TGeoManager::ThreadsMap_t *TGeoManager::fgThreadId = nullptr;
 static Bool_t gGeometryLocked = kFALSE;
+
+namespace {
+
+struct TGeoManagerThreadState {
+   const TGeoManager *fManager = nullptr;
+   TGeoNavigator *fNavigator = nullptr;
+   ULong64_t fNavigatorGeneration = 0;
+   Int_t fThreadId = -1;
+   ULong64_t fThreadIdGeneration = 0;
+};
+
+TGeoManagerThreadState &GetGeoManagerThreadState()
+{
+   TTHREAD_TLS(TGeoManagerThreadState) state;
+   return state;
+}
+
+// Thread-local navigator pointers and thread ordinals cannot be reset by the thread deleting a manager.
+// Advancing this generation on destructive/global state transitions makes every thread refresh on its next access.
+std::atomic<ULong64_t> gGeoManagerThreadStateGeneration{1};
+
+void InvalidateGeoManagerThreadState()
+{
+   gGeoManagerThreadStateGeneration.fetch_add(1, std::memory_order_release);
+}
+
+} // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Default constructor.
@@ -351,13 +381,14 @@ TGeoManager::TGeoManager()
       fSkinSurfaces = nullptr;
       fBorderSurfaces = nullptr;
       memset(fPdgId, 0, 1024 * sizeof(Int_t));
-      //   TObjArray            *fNavigators;       //! list of navigators
+      //   TObjArray            *fNavigators;       ///<! list of navigators
       fCurrentTrack = nullptr;
       fCurrentVolume = nullptr;
       fTopVolume = nullptr;
       fTopNode = nullptr;
       fMasterVolume = nullptr;
       fPainter = nullptr;
+      fChecker = nullptr;
       fActivity = kFALSE;
       fIsNodeSelectable = kFALSE;
       fVisDensity = 0.;
@@ -469,6 +500,7 @@ void TGeoManager::Init()
    fTopNode = nullptr;
    fMasterVolume = nullptr;
    fPainter = nullptr;
+   fChecker = nullptr;
    fActivity = kFALSE;
    fIsNodeSelectable = kFALSE;
    fVisDensity = 0.;
@@ -599,6 +631,7 @@ TGeoManager::~TGeoManager()
    ClearNavigators();
    CleanGarbage();
    SafeDelete(fPainter);
+   SafeDelete(fChecker);
    SafeDelete(fGLMatrix);
    if (fSizePNEId) {
       delete[] fKeyPNEId;
@@ -767,8 +800,8 @@ Int_t TGeoManager::AddVolume(TGeoVolume *volume)
    }
    volume->SetNumber(uid);
    if (!fHashVolumes) {
-      fHashVolumes = new THashList(256);
-      fHashGVolumes = new THashList(256);
+      fHashVolumes = new THashList(256, 3);
+      fHashGVolumes = new THashList(256, 3);
    }
    TObjArray *list = fVolumes;
    if (!volume->GetShape() || volume->IsRunTime() || volume->IsVolumeMulti()) {
@@ -804,8 +837,13 @@ TGeoNavigator *TGeoManager::AddNavigator()
    TGeoNavigator *nav = array->AddNavigator();
    if (fClosed)
       nav->GetCache()->BuildInfoBranch();
-   if (fMultiThread)
+   if (fMultiThread) {
+      auto &state = GetGeoManagerThreadState();
+      state.fManager = this;
+      state.fNavigator = nav;
+      state.fNavigatorGeneration = gGeoManagerThreadStateGeneration.load(std::memory_order_acquire);
       fgMutex.unlock();
+   }
    return nav;
 }
 
@@ -814,20 +852,27 @@ TGeoNavigator *TGeoManager::AddNavigator()
 
 TGeoNavigator *TGeoManager::GetCurrentNavigator() const
 {
-   TTHREAD_TLS(TGeoNavigator *) tnav = nullptr;
    if (!fMultiThread)
       return fCurrentNavigator;
-   TGeoNavigator *nav = tnav; // TTHREAD_TLS_GET(TGeoNavigator*,tnav);
-   if (nav)
-      return nav;
+   auto &state = GetGeoManagerThreadState();
+   const auto generation = gGeoManagerThreadStateGeneration.load(std::memory_order_acquire);
+   if (state.fNavigator && state.fManager == this && state.fNavigatorGeneration == generation)
+      return state.fNavigator;
+
+   std::lock_guard<std::mutex> lock(fgMutex);
    std::thread::id threadId = std::this_thread::get_id();
    NavigatorsMap_t::const_iterator it = fNavigators.find(threadId);
-   if (it == fNavigators.end())
+   if (it == fNavigators.end()) {
+      state.fManager = this;
+      state.fNavigator = nullptr;
+      state.fNavigatorGeneration = generation;
       return nullptr;
+   }
    TGeoNavigatorArray *array = it->second;
-   nav = array->GetCurrentNavigator();
-   tnav = nav; // TTHREAD_TLS_SET(TGeoNavigator*,tnav,nav);
-   return nav;
+   state.fManager = this;
+   state.fNavigator = array->GetCurrentNavigator();
+   state.fNavigatorGeneration = generation;
+   return state.fNavigator;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -835,6 +880,9 @@ TGeoNavigator *TGeoManager::GetCurrentNavigator() const
 
 TGeoNavigatorArray *TGeoManager::GetListOfNavigators() const
 {
+   std::unique_lock<std::mutex> lock(fgMutex, std::defer_lock);
+   if (fMultiThread)
+      lock.lock();
    std::thread::id threadId = std::this_thread::get_id();
    NavigatorsMap_t::const_iterator it = fNavigators.find(threadId);
    if (it == fNavigators.end())
@@ -848,6 +896,9 @@ TGeoNavigatorArray *TGeoManager::GetListOfNavigators() const
 
 Bool_t TGeoManager::SetCurrentNavigator(Int_t index)
 {
+   std::unique_lock<std::mutex> lock(fgMutex, std::defer_lock);
+   if (fMultiThread)
+      lock.lock();
    std::thread::id threadId = std::this_thread::get_id();
    NavigatorsMap_t::const_iterator it = fNavigators.find(threadId);
    if (it == fNavigators.end()) {
@@ -862,8 +913,14 @@ Bool_t TGeoManager::SetCurrentNavigator(Int_t index)
       std::cout << "  thread id: " << threadId << std::endl;
       return kFALSE;
    }
-   if (!fMultiThread)
+   if (fMultiThread) {
+      auto &state = GetGeoManagerThreadState();
+      state.fManager = this;
+      state.fNavigator = nav;
+      state.fNavigatorGeneration = gGeoManagerThreadStateGeneration.load(std::memory_order_acquire);
+   } else {
       fCurrentNavigator = nav;
+   }
    return kTRUE;
 }
 
@@ -880,6 +937,7 @@ void TGeoManager::SetNavigatorsLock(Bool_t flag)
 
 void TGeoManager::ClearNavigators()
 {
+   InvalidateGeoManagerThreadState();
    if (fMultiThread)
       fgMutex.lock();
    TGeoNavigatorArray *arr = nullptr;
@@ -904,6 +962,7 @@ void TGeoManager::RemoveNavigator(const TGeoNavigator *nav)
       TGeoNavigatorArray *arr = (*it).second;
       if (arr) {
          if ((TGeoNavigator *)arr->Remove((TObject *)nav)) {
+            InvalidateGeoManagerThreadState();
             delete nav;
             if (!arr->GetEntries())
                fNavigators.erase(it);
@@ -919,7 +978,9 @@ void TGeoManager::RemoveNavigator(const TGeoNavigator *nav)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set maximum number of threads for navigation.
+/// Enable multi-threaded navigation for at most `nthreads` worker threads.
+/// The geometry must be closed and navigation must not be active when this method is called.
+/// This enables ROOT thread safety and prepares the manager and geometry objects for concurrent navigation.
 
 void TGeoManager::SetMaxThreads(Int_t nthreads)
 {
@@ -941,6 +1002,7 @@ void TGeoManager::SetMaxThreads(Int_t nthreads)
       ClearThreadsMap();
       ClearThreadData();
    }
+   InvalidateGeoManagerThreadState();
    fMaxThreads = nthreads + 1;
    if (fMaxThreads > 0) {
       fMultiThread = kTRUE;
@@ -983,6 +1045,7 @@ void TGeoManager::CreateThreadData() const
 
 void TGeoManager::ClearThreadsMap()
 {
+   InvalidateGeoManagerThreadState();
    if (gGeoManager && !gGeoManager->IsMultiThread())
       return;
    fgMutex.lock();
@@ -998,23 +1061,27 @@ void TGeoManager::ClearThreadsMap()
 
 Int_t TGeoManager::ThreadId()
 {
-   TTHREAD_TLS(Int_t) tid = -1;
-   Int_t ttid = tid; // TTHREAD_TLS_GET(Int_t,tid);
-   if (ttid > -1)
-      return ttid;
-   if (gGeoManager && !gGeoManager->IsMultiThread())
+   auto &state = GetGeoManagerThreadState();
+   const auto generation = gGeoManagerThreadStateGeneration.load(std::memory_order_acquire);
+   if (state.fThreadId > -1 && state.fThreadIdGeneration == generation)
+      return state.fThreadId;
+   if (gGeoManager && !gGeoManager->IsMultiThread()) {
+      state.fThreadId = 0;
+      state.fThreadIdGeneration = generation;
       return 0;
+   }
    std::thread::id threadId = std::this_thread::get_id();
+   std::lock_guard<std::mutex> lock(fgMutex);
    TGeoManager::ThreadsMapIt_t it = fgThreadId->find(threadId);
-   if (it != fgThreadId->end())
-      return it->second;
-   // Map needs to be updated.
-   fgMutex.lock();
+   if (it != fgThreadId->end()) {
+      state.fThreadId = it->second;
+      state.fThreadIdGeneration = generation;
+      return state.fThreadId;
+   }
    (*fgThreadId)[threadId] = fgNumThreads;
-   tid = fgNumThreads; // TTHREAD_TLS_SET(Int_t,tid,fgNumThreads);
-   ttid = fgNumThreads++;
-   fgMutex.unlock();
-   return ttid;
+   state.fThreadId = fgNumThreads++;
+   state.fThreadIdGeneration = generation;
+   return state.fThreadId;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1195,6 +1262,26 @@ Int_t TGeoManager::ReplaceVolume(TGeoVolume *vorig, TGeoVolume *vnew)
               "medium ID.\n %i occurrences for assembly replacing volume %s",
               ierr, vorig->GetName());
    return nref;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Rebuild the voxel structures that are flagged as needing rebuild.
+
+void TGeoManager::RebuildVoxels()
+{
+   Int_t nvol = fVolumes->GetEntriesFast();
+   TGeoVolume *vol;
+   TGeoVoxelFinder *voxels;
+   for (Int_t i = 0; i < nvol; i++) {
+      vol = (TGeoVolume *)fVolumes->At(i);
+      if (!vol)
+         continue;
+      voxels = vol->GetVoxels();
+      if (voxels && voxels->NeedRebuild()) {
+         voxels->Voxelize();
+         vol->FindOverlaps(); // after voxelization, check overlaps again
+      }
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1535,8 +1622,8 @@ void TGeoManager::CloseGeometry(Option_t *option)
       if (!fHashVolumes) {
          Int_t nvol = fVolumes->GetEntriesFast();
          Int_t ngvol = fGVolumes->GetEntriesFast();
-         fHashVolumes = new THashList(nvol + 1);
-         fHashGVolumes = new THashList(ngvol + 1);
+         fHashVolumes = new THashList(nvol + 1, 3);
+         fHashGVolumes = new THashList(ngvol + 1, 3);
          Int_t i;
          for (i = 0; i < ngvol; i++)
             fHashGVolumes->AddLast(fGVolumes->At(i));
@@ -1933,7 +2020,7 @@ void TGeoManager::DrawPath(const char *path, Option_t *option)
 
 void TGeoManager::RandomPoints(const TGeoVolume *vol, Int_t npoints, Option_t *option)
 {
-   GetGeomPainter()->RandomPoints((TGeoVolume *)vol, npoints, option);
+   GetGeomChecker()->RandomPoints((TGeoVolume *)vol, npoints, option);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1941,7 +2028,7 @@ void TGeoManager::RandomPoints(const TGeoVolume *vol, Int_t npoints, Option_t *o
 
 void TGeoManager::Test(Int_t npoints, Option_t *option)
 {
-   GetGeomPainter()->Test(npoints, option);
+   GetGeomChecker()->Test(npoints, option);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1949,7 +2036,7 @@ void TGeoManager::Test(Int_t npoints, Option_t *option)
 
 void TGeoManager::TestOverlaps(const char *path)
 {
-   GetGeomPainter()->TestOverlaps(path);
+   GetGeomChecker()->TestOverlaps(path);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2255,42 +2342,30 @@ Int_t TGeoManager::GetSafeLevel() const
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Set default volume colors according to A of material
+///
+/// If called with no argument, it uses the new default "natural" scheme
+/// (including name-based material overrides) and falls back to Z-binned colors.
 
-void TGeoManager::DefaultColors()
+void TGeoManager::DefaultColors(const TGeoColorScheme *cs /*=nullptr*/)
 {
-   const Int_t nmax = 110;
-   Int_t col[nmax];
-   for (Int_t i = 0; i < nmax; i++)
-      col[i] = kGray;
+   TGeoColorScheme defaultCS(EGeoColorSet::kNatural);
+   const TGeoColorScheme *scheme = cs ? cs : &defaultCS;
 
-   // here we should create a new TColor with the same rgb as in the default
-   // ROOT colors used below
-   col[3] = kYellow - 10;
-   col[4] = col[5] = kGreen - 10;
-   col[6] = col[7] = kBlue - 7;
-   col[8] = col[9] = kMagenta - 3;
-   col[10] = col[11] = kRed - 10;
-   col[12] = kGray + 1;
-   col[13] = kBlue - 10;
-   col[14] = kOrange + 7;
-   col[16] = kYellow + 1;
-   col[20] = kYellow - 10;
-   col[24] = col[25] = col[26] = kBlue - 8;
-   col[29] = kOrange + 9;
-   col[79] = kOrange - 2;
-
-   TGeoVolume *vol;
+   TGeoVolume *vol = nullptr;
    TIter next(fVolumes);
+
    while ((vol = (TGeoVolume *)next())) {
-      TGeoMedium *med = vol->GetMedium();
-      if (!med)
-         continue;
-      TGeoMaterial *mat = med->GetMaterial();
-      Int_t matZ = (Int_t)mat->GetZ();
-      vol->SetLineColor(col[matZ]);
-      if (mat->GetDensity() < 0.1)
-         vol->SetTransparency(60);
+      // Ask scheme for a color (>=0 means "use it")
+      const Int_t c = scheme->Color(vol);
+      if (c >= 0)
+         vol->SetLineColor(c);
+
+      // Ask scheme for transparency ([0..100] means "use it")
+      const Int_t t = scheme->Transparency(vol);
+      if (t >= 0)
+         vol->SetTransparency(t);
    }
+   ModifiedPad();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2404,7 +2479,7 @@ void TGeoManager::SetTopVisible(Bool_t vis)
 
 void TGeoManager::SetCheckedNode(TGeoNode *node)
 {
-   GetGeomPainter()->SetCheckedNode(node);
+   GetGeomChecker()->SetSelectedNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2413,7 +2488,7 @@ void TGeoManager::SetCheckedNode(TGeoNode *node)
 
 void TGeoManager::SetNmeshPoints(Int_t npoints)
 {
-   GetGeomPainter()->SetNmeshPoints(npoints);
+   GetGeomChecker()->SetNmeshPoints(npoints);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2705,7 +2780,6 @@ void TGeoManager::SaveAttributes(const char *filename)
    }
    out << "   // draw top volume with new settings" << std::endl;
    out << "   top->Draw();" << std::endl;
-   out << "   gPad->x3d();" << std::endl;
    out << "}" << std::endl;
    out.close();
 }
@@ -2943,6 +3017,29 @@ TVirtualGeoPainter *TGeoManager::GetGeomPainter()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Make a default checker if none present. Returns pointer to it.
+
+TVirtualGeoChecker *TGeoManager::GetGeomChecker()
+{
+   if (!fChecker) {
+      if (auto h = gROOT->GetPluginManager()->FindHandler("TVirtualGeoChecker", "root")) {
+         if (h->LoadPlugin() == -1) {
+            Error("GetGeomChecker", "could not load plugin for geo_checker");
+            return nullptr;
+         }
+         fChecker = (TVirtualGeoChecker *)h->ExecPlugin(1, this);
+         if (!fChecker) {
+            Error("GetGeomChecker", "could not create geo_checker");
+            return nullptr;
+         }
+      } else {
+         Error("GetGeomChecker", "not found plugin for geo_checker");
+      }
+   }
+   return fChecker;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Search for a named volume. All trailing blanks stripped.
 
 TGeoVolume *TGeoManager::GetVolume(const char *name) const
@@ -2961,8 +3058,8 @@ TGeoVolume *TGeoManager::FindVolumeFast(const char *name, Bool_t multi)
    if (!fHashVolumes) {
       Int_t nvol = fVolumes->GetEntriesFast();
       Int_t ngvol = fGVolumes->GetEntriesFast();
-      fHashVolumes = new THashList(nvol + 1);
-      fHashGVolumes = new THashList(ngvol + 1);
+      fHashVolumes = new THashList(nvol + 1, 3);
+      fHashGVolumes = new THashList(ngvol + 1, 3);
       Int_t i;
       for (i = 0; i < ngvol; i++)
          fHashGVolumes->AddLast(fGVolumes->At(i));
@@ -3083,7 +3180,7 @@ Int_t TGeoManager::GetMaterialIndex(const char *matname) const
 void TGeoManager::RandomRays(Int_t nrays, Double_t startx, Double_t starty, Double_t startz, const char *target_vol,
                              Bool_t check_norm)
 {
-   GetGeomPainter()->RandomRays(nrays, startx, starty, startz, target_vol, check_norm);
+   GetGeomChecker()->RandomRays(nrays, startx, starty, startz, target_vol, check_norm);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3605,6 +3702,7 @@ void TGeoManager::SetNsegments(Int_t nseg)
       fNsegments = nseg;
    if (fPainter)
       fPainter->SetNsegments(nseg);
+   InvalidateMeshCaches();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3613,6 +3711,19 @@ void TGeoManager::SetNsegments(Int_t nseg)
 Int_t TGeoManager::GetNsegments() const
 {
    return fNsegments;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Invalidate mesh caches built by composite shapes
+
+void TGeoManager::InvalidateMeshCaches()
+{
+   TIter next_shape(fShapes);
+   TGeoShape *shape;
+   while ((shape = (TGeoShape *)next_shape())) {
+      if (shape->IsComposite())
+         ((TGeoCompositeShape *)shape)->InvalidateMeshCaches();
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3652,7 +3763,7 @@ TGeoNode *TGeoManager::Step(Bool_t is_geom, Bool_t cross)
 
 TGeoNode *TGeoManager::SamplePoints(Int_t npoints, Double_t &dist, Double_t epsil, const char *g3path)
 {
-   return GetGeomPainter()->SamplePoints(npoints, dist, epsil, g3path);
+   return GetGeomChecker()->SamplePoints(npoints, dist, epsil, g3path);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3757,7 +3868,7 @@ void TGeoManager::SelectTrackingMedia()
 
 void TGeoManager::CheckBoundaryErrors(Int_t ntracks, Double_t radius)
 {
-   GetGeomPainter()->CheckBoundaryErrors(ntracks, radius);
+   GetGeomChecker()->CheckBoundaryErrors(ntracks, radius);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3767,7 +3878,7 @@ void TGeoManager::CheckBoundaryErrors(Int_t ntracks, Double_t radius)
 
 void TGeoManager::CheckBoundaryReference(Int_t icheck)
 {
-   GetGeomPainter()->CheckBoundaryReference(icheck);
+   GetGeomChecker()->CheckBoundaryReference(icheck);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3775,7 +3886,7 @@ void TGeoManager::CheckBoundaryReference(Int_t icheck)
 
 void TGeoManager::CheckPoint(Double_t x, Double_t y, Double_t z, Option_t *option, Double_t safety)
 {
-   GetGeomPainter()->CheckPoint(x, y, z, option, safety);
+   GetGeomChecker()->CheckPoint(x, y, z, option, safety);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3788,7 +3899,7 @@ void TGeoManager::CheckPoint(Double_t x, Double_t y, Double_t z, Option_t *optio
 
 void TGeoManager::CheckShape(TGeoShape *shape, Int_t testNo, Int_t nsamples, Option_t *option)
 {
-   GetGeomPainter()->CheckShape(shape, testNo, nsamples, option);
+   GetGeomChecker()->CheckShape(shape, testNo, nsamples, option);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3828,7 +3939,7 @@ void TGeoManager::CheckGeometryFull(Int_t ntracks, Double_t vx, Double_t vy, Dou
    vertex[0] = vx;
    vertex[1] = vy;
    vertex[2] = vz;
-   GetGeomPainter()->CheckGeometryFull(checkoverlaps, checkcrossings, ntracks, vertex);
+   GetGeomChecker()->CheckGeometryFull(checkoverlaps, checkcrossings, ntracks, vertex);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3882,6 +3993,18 @@ void TGeoManager::CheckOverlaps(Double_t ovlp, Option_t *option)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Check all geometry for illegal overlaps within a limit OVLP.
+
+void TGeoManager::CheckOverlapsBySampling(Double_t ovlp, Int_t npoints)
+{
+   if (!fTopNode) {
+      Error("CheckOverlaps", "Top node not set");
+      return;
+   }
+   fTopNode->CheckOverlapsBySampling(ovlp, npoints);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Prints the current list of overlaps.
 
 void TGeoManager::PrintOverlaps() const
@@ -3892,7 +4015,7 @@ void TGeoManager::PrintOverlaps() const
    if (!novlp)
       return;
    TGeoManager *geom = (TGeoManager *)this;
-   geom->GetGeomPainter()->PrintOverlaps();
+   geom->GetGeomChecker()->PrintOverlaps();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3901,7 +4024,8 @@ void TGeoManager::PrintOverlaps() const
 
 Double_t TGeoManager::Weight(Double_t precision, Option_t *option)
 {
-   GetGeomPainter();
+   if (!GetGeomChecker())
+      return 0.;
    TString opt(option);
    opt.ToLower();
    Double_t weight;
@@ -3921,7 +4045,7 @@ Double_t TGeoManager::Weight(Double_t precision, Option_t *option)
          printf("========================================\n");
       }
    }
-   weight = fPainter->Weight(precision, option);
+   weight = fChecker->Weight(precision, option);
    return weight;
 }
 

@@ -38,13 +38,12 @@ datahist->get(1)->Print("V"); std::cout << "w=" << datahist->weight(1) << std::e
 See RooAbsData::plotOn().
 
 ### Creating a datahist using RDataFrame
-\see RooAbsDataHelper, rf408_RDataFrameToRooFit.C
+See RooAbsDataHelper, rf408_RDataFrameToRooFit.C
 
 **/
 
 #include "RooDataHist.h"
 
-#include "Riostream.h"
 #include "RooMsgService.h"
 #include "RooDataHistSliceIter.h"
 #include "RooAbsLValue.h"
@@ -59,9 +58,8 @@ See RooAbsData::plotOn().
 #include "RooLinkedListIter.h"
 #include "RooTreeDataStore.h"
 #include "RooVectorDataStore.h"
-#include "RooTrace.h"
 #include "RooFormulaVar.h"
-#include "RooFormula.h"
+#include "RooFormulaUtils.h"
 #include "RooUniformBinning.h"
 
 #include "RooFitImplHelpers.h"
@@ -73,8 +71,10 @@ See RooAbsData::plotOn().
 #include "TH1.h"
 #include "TTree.h"
 #include "TBuffer.h"
-#include "TMath.h"
 #include "Math/Util.h"
+
+#include <string>
+#include <ostream>
 
 using std::string, std::ostream;
 
@@ -85,7 +85,6 @@ using std::string, std::ostream;
 
 RooDataHist::RooDataHist()
 {
-  TRACE_CREATE;
 }
 
 
@@ -124,8 +123,6 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgSe
 
   registerWeightArraysToDataStore();
 
-  appendToDir(this,true) ;
-  TRACE_CREATE;
 }
 
 
@@ -177,7 +174,6 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgLi
   importTH1Set(vars, indexCat, histMap, wgt, false) ;
 
   registerWeightArraysToDataStore();
-  TRACE_CREATE;
 }
 
 
@@ -201,7 +197,6 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgLi
   importDHistSet(vars, indexCat, dhistMap, wgt) ;
 
   registerWeightArraysToDataStore();
-  TRACE_CREATE;
 }
 
 
@@ -231,7 +226,6 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgLi
   importTH1(vars,*hist,wgt, false) ;
 
   registerWeightArraysToDataStore();
-  TRACE_CREATE;
 }
 
 
@@ -328,6 +322,17 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgLi
       std::map<std::string,TH1*> hmap ;
       auto hiter = impSliceHistos.begin() ;
       for (const auto& token : ROOT::Split(impSliceNames, ",", /*skipEmpty=*/true)) {
+
+        if (!indexCat->hasLabel(token)) {
+           std::stringstream errorMsgStream;
+           errorMsgStream << "RooDataHist::RooDataHist(\"" << GetName() << "\") "
+                          << "you are providing import data for the category state \"" << token
+                          << "\", but the index category \"" << indexCat->GetName() << "\" has no such state!";
+           const std::string errorMsg = errorMsgStream.str();
+           coutE(InputArguments) << errorMsg << std::endl;
+           throw std::invalid_argument(errorMsg);
+        }
+
         if(auto dHist = dynamic_cast<RooDataHist*>(*hiter)) {
            dmap[token] = dHist;
         }
@@ -354,13 +359,10 @@ RooDataHist::RooDataHist(RooStringView name, RooStringView title, const RooArgLi
   } else {
 
     // Initialize empty
-    initialize() ;
-    appendToDir(this,true) ;
-
+    initialize();
   }
 
   registerWeightArraysToDataStore();
-  TRACE_CREATE;
 
 }
 
@@ -377,8 +379,7 @@ void RooDataHist::importTH1(const RooArgList& vars, const TH1& histo, double wgt
   adjustBinning(vars, histo, offset) ;
 
   // Initialize internal data structure
-  initialize() ;
-  appendToDir(this,true) ;
+  initialize();
 
   // Define x,y,z as 1st, 2nd and 3rd observable
   RooRealVar* xvar = static_cast<RooRealVar*>(_vars.find(vars.at(0)->GetName())) ;
@@ -533,9 +534,8 @@ void RooDataHist::importTH1Set(const RooArgList& vars, RooCategory& indexCat, st
 
   // Initialize internal data structure
   if (!init) {
-    initialize() ;
-    appendToDir(this,true) ;
-    init = true ;
+     initialize();
+     init = true;
   }
 
   // Define x,y,z as 1st, 2nd and 3rd observable
@@ -644,7 +644,6 @@ void RooDataHist::importDHistSet(const RooArgList & /*vars*/, RooCategory &index
    }
 
    initialize();
-   appendToDir(this, true);
 
    for (const auto &diter : dmap) {
       std::string const &label = diter.first;
@@ -655,7 +654,7 @@ void RooDataHist::importDHistSet(const RooArgList & /*vars*/, RooCategory &index
       // Transfer contents
       for (Int_t i = 0; i < dhist->numEntries(); i++) {
          _vars.assign(*dhist->get(i));
-         add(_vars, dhist->weight() * initWgt, pow(dhist->weightError(SumW2), 2));
+         add(_vars, dhist->weight(i) * initWgt, pow(dhist->weightError(SumW2), 2));
       }
    }
 }
@@ -793,6 +792,17 @@ void RooDataHist::initialize(const char* binningName, bool fillTree)
       }
     }
 
+    // If the variable has no binning explicitly set (the default for a
+    // freshly-constructed RooRealVar, which reports zero bins), materialize the
+    // historical default binning. _vars holds this dataset's own clones (see
+    // RooAbsData::initializeVars, which addClone's the input variables), so this
+    // does not affect the user's original variable.
+    if (RooRealVar* rrv = dynamic_cast<RooRealVar*>(_vars[i])) {
+      if (rrv->getBins() == 0) {
+        rrv->setBinning(RooUniformBinning(rrv->getMin(), rrv->getMax(), RooAbsRealLValue::DefaultNBins));
+      }
+    }
+
     auto lvarg = dynamic_cast<RooAbsLValue*>(_vars[i]);
     assert(lvarg);
     _lvvars.push_back(lvarg);
@@ -904,8 +914,6 @@ RooDataHist::RooDataHist(const RooDataHist& other, const char* newname) :
   }
 
   registerWeightArraysToDataStore();
-
- appendToDir(this,true) ;
 }
 
 
@@ -952,7 +960,7 @@ std::unique_ptr<RooAbsData> RooDataHist::reduceEng(const RooArgSet& varSubset, c
 
     if (!cloneVar || cloneVar->getVal()) {
       weightError(lo,hi,SumW2) ;
-      rdh->add(*row,weight(),lo*lo) ;
+      rdh->add(*row,weight(i),lo*lo) ;
     }
   }
 
@@ -973,7 +981,6 @@ RooDataHist::~RooDataHist()
    delete[] _binv;
 
    removeFromDir(this) ;
-  TRACE_DESTROY;
 }
 
 
@@ -1022,14 +1029,16 @@ std::string RooDataHist::calculateTreeIndexForCodeSquash(RooFit::Experimental::C
          return "";
       }
 
-      code += " + " + binning->translateBinNumber(ctx, *theVar, idxMult);
+      if (i > 0)
+         code += " + ";
+      code += binning->translateBinNumber(ctx, *theVar, idxMult);
 
       // Use RooAbsLValue here because it also generalized to categories, which
       // is useful in the future. dynamic_cast because it's a cross-cast.
       idxMult *= dynamic_cast<RooAbsLValue const *>(internalVar)->numBins();
    }
 
-   return "(" + code + ")";
+   return _vars.size() == 1 ? code : "(" + code + ")";
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1095,11 +1104,11 @@ std::size_t RooDataHist::calcTreeIndex(const RooAbsCollection& coords, bool fast
 /// frame in mode specified by plot options 'o'. The main purpose of
 /// this function is to match the specified binning on 'o' to the
 /// internal binning of the plot observable in this RooDataHist.
-/// \note see RooAbsData::plotOn() for plotting options.
-RooPlot *RooDataHist::plotOn(RooPlot *frame, PlotOpt o) const
+/// \note see RooAbsData::plotOnImpl() for plotting options.
+RooPlot *RooDataHist::plotOnImpl(RooPlot *frame, PlotOpt o) const
 {
   checkInit() ;
-  if (o.bins) return RooAbsData::plotOn(frame,o) ;
+  if (o.bins) return RooAbsData::plotOnImpl(frame,o) ;
 
   if(!frame) {
     coutE(InputArguments) << ClassName() << "::" << GetName() << ":plotOn: frame is null" << std::endl;
@@ -1120,7 +1129,7 @@ RooPlot *RooDataHist::plotOn(RooPlot *frame, PlotOpt o) const
   }
 
   o.bins = &dataVar->getBinning() ;
-  return RooAbsData::plotOn(frame,o) ;
+  return RooAbsData::plotOnImpl(frame,o) ;
 }
 
 
@@ -1480,7 +1489,14 @@ double RooDataHist::weightInterpolated(const RooArgSet& bin, int intOrder, bool 
     double xval = realX.getVal() ;
     double yval = realY.getVal() ;
 
-    RooAbsBinning const& binningY = realY.getBinning();
+    // Use the internal binning of the y variable, not the binning of the
+    // variable passed in `bin`. The latter may be a different object than the
+    // one owned by this RooDataHist (e.g. the histogram observable clone of a
+    // RooHistPdf), with an unrelated default binning. The bin indexing below
+    // relies on `_idxMult` and `centralIdx`, which are both expressed in terms
+    // of the internal binning, so the y binning must match it too. This mirrors
+    // what calcTreeIndex() and interpolateDim() do for the other dimensions.
+    RooAbsBinning const& binningY = static_cast<RooRealVar const&>(*_vars[varInfo.realVarIdx2]).getBinning();
 
     int ybinC = binningY.binNumber(yval) ;
     int ybinLo = ybinC-intOrder/2 - ((yval<binningY.binCenter(ybinC))?1:0) ;
@@ -1567,7 +1583,7 @@ void RooDataHist::weightError(double& lo, double& hi, ErrorType etype) const
     throw std::invalid_argument("RooDataHist::weightError(" + std::string(GetName()) + ") error type Expected not allowed here");
     break ;
 
-  case Poisson:
+  case Poisson: {
     if (_errLo && _errLo[_curIndex] >= 0.0) {
       // Weight is preset or precalculated
       lo = _errLo[_curIndex];
@@ -1581,12 +1597,14 @@ void RooDataHist::weightError(double& lo, double& hi, ErrorType etype) const
     // Calculate poisson errors
     double ym;
     double yp;
-    RooHistError::instance().getPoissonInterval(Int_t(weight()+0.5),ym,yp,1) ;
-    _errLo[_curIndex] = weight()-ym;
-    _errHi[_curIndex] = yp-weight();
+    const double w = weight(_curIndex);
+    RooHistError::instance().getPoissonInterval(Int_t(w+0.5),ym,yp,1) ;
+    _errLo[_curIndex] = w-ym;
+    _errHi[_curIndex] = yp-w;
     lo = _errLo[_curIndex];
     hi = _errHi[_curIndex];
     return ;
+  }
 
   case SumW2:
     lo = std::sqrt(weightSquared(_curIndex));
@@ -1684,14 +1702,14 @@ double RooDataHist::interpolateDim(int iDim, double xval, size_t centralIdx, int
 /// Increment the bin content of the bin enclosing the given coordinates.
 ///
 /// \param[in] row Coordinates of the bin.
-/// \param[in] wgt Increment by this weight.
+/// \param[in] weight Increment by this weight.
 /// \param[in] sumw2 Optionally, track the sum of squared weights. If a value > 0 or
 /// a weight != 1. is passed for the first time, a vector for the squared weights will be allocated.
-void RooDataHist::add(const RooArgSet& row, double wgt, double sumw2)
+void RooDataHist::add(const RooArgSet& row, double weight, double sumw2)
 {
   checkInit() ;
 
-  if ((sumw2 > 0. || wgt != 1.) && !_sumw2) {
+  if ((sumw2 > 0. || weight != 1.) && !_sumw2) {
     // Receiving a weighted entry. SumW2 != sumw from now on.
     _sumw2 = new double[_arrSize];
     std::copy(_wgt, _wgt+_arrSize, _sumw2);
@@ -1701,8 +1719,8 @@ void RooDataHist::add(const RooArgSet& row, double wgt, double sumw2)
 
   const auto idx = calcTreeIndex(row, false);
 
-  _wgt[idx] += wgt ;
-  if (_sumw2) _sumw2[idx] += (sumw2 > 0 ? sumw2 : wgt*wgt);
+  _wgt[idx] += weight ;
+  if (_sumw2) _sumw2[idx] += (sumw2 > 0 ? sumw2 : weight*weight);
 
   _cache_sum_valid = false;
 }
@@ -1712,10 +1730,10 @@ void RooDataHist::add(const RooArgSet& row, double wgt, double sumw2)
 ////////////////////////////////////////////////////////////////////////////////
 /// Set a bin content.
 /// \param[in] row Coordinates of the bin to be set.
-/// \param[in] wgt New bin content.
+/// \param[in] weight New bin content.
 /// \param[in] wgtErrLo Low error of the bin content.
 /// \param[in] wgtErrHi High error of the bin content.
-void RooDataHist::set(const RooArgSet& row, double wgt, double wgtErrLo, double wgtErrHi)
+void RooDataHist::set(const RooArgSet& row, double weight, double wgtErrLo, double wgtErrHi)
 {
   checkInit() ;
 
@@ -1723,7 +1741,7 @@ void RooDataHist::set(const RooArgSet& row, double wgt, double wgtErrLo, double 
 
   const auto idx = calcTreeIndex(row, false);
 
-  _wgt[idx] = wgt ;
+  _wgt[idx] = weight ;
   _errLo[idx] = wgtErrLo ;
   _errHi[idx] = wgtErrHi ;
 
@@ -1735,9 +1753,9 @@ void RooDataHist::set(const RooArgSet& row, double wgt, double wgtErrLo, double 
 ////////////////////////////////////////////////////////////////////////////////
 /// Set bin content of bin that was last loaded with get(std::size_t).
 /// \param[in] binNumber Optional bin number to set. If empty, currently active bin is set.
-/// \param[in] wgt New bin content.
+/// \param[in] weight New bin content.
 /// \param[in] wgtErr Error of the new bin content. If the weight need not have an error, use 0. or a negative number.
-void RooDataHist::set(std::size_t binNumber, double wgt, double wgtErr) {
+void RooDataHist::set(std::size_t binNumber, double weight, double wgtErr) {
   checkInit() ;
 
   if (wgtErr > 0. && !_sumw2) {
@@ -1747,7 +1765,7 @@ void RooDataHist::set(std::size_t binNumber, double wgt, double wgtErr) {
     registerWeightArraysToDataStore();
   }
 
-  _wgt[binNumber] = wgt ;
+  _wgt[binNumber] = weight ;
   if (_errLo) _errLo[binNumber] = wgtErr;
   if (_errHi) _errHi[binNumber] = wgtErr;
   if (_sumw2) _sumw2[binNumber] = wgtErr*wgtErr;
@@ -1772,10 +1790,10 @@ void RooDataHist::set(double wgt, double wgtErr) {
 ////////////////////////////////////////////////////////////////////////////////
 /// Set a bin content.
 /// \param[in] row Coordinates to compute the bin from.
-/// \param[in] wgt New bin content.
+/// \param[in] weight New bin content.
 /// \param[in] wgtErr Optional error of the bin content.
-void RooDataHist::set(const RooArgSet& row, double wgt, double wgtErr) {
-  set(calcTreeIndex(row, false), wgt, wgtErr);
+void RooDataHist::set(const RooArgSet& row, double weight, double wgtErr) {
+  set(calcTreeIndex(row, false), weight, wgtErr);
 }
 
 
@@ -1785,10 +1803,10 @@ void RooDataHist::set(const RooArgSet& row, double wgt, double wgtErr) {
 /// Optional cut string expression selects the data points to be added and can
 /// reference any variable contained in this data set
 
-void RooDataHist::add(const RooAbsData& dset, const char* cut, double wgt)
+void RooDataHist::add(const RooAbsData& dset, const char* cut, double weight)
 {
   RooFormulaVar cutVar("select",cut,*dset.get()) ;
-  add(dset,&cutVar,wgt) ;
+  add(dset,&cutVar,weight) ;
 }
 
 
@@ -1797,7 +1815,7 @@ void RooDataHist::add(const RooAbsData& dset, const char* cut, double wgt)
 /// Add all data points contained in 'dset' to this data set with given weight.
 /// Optional RooFormulaVar pointer selects the data points to be added.
 
-void RooDataHist::add(const RooAbsData& dset, const RooFormulaVar* cutVar, double wgt)
+void RooDataHist::add(const RooAbsData &dset, const RooFormulaVar *cutVar, double weight)
 {
   checkInit() ;
 
@@ -1820,7 +1838,7 @@ void RooDataHist::add(const RooAbsData& dset, const RooFormulaVar* cutVar, doubl
   for (i=0 ; i<dset.numEntries() ; i++) {
     const RooArgSet* row = dset.get(i) ;
     if (!cloneVar || cloneVar->getVal()) {
-       add(*row,wgt*dset.weight(), wgt*wgt*dset.weightSquared()) ;
+       add(*row, weight * dset.weight(), weight * weight * dset.weightSquared());
     }
   }
 
@@ -2116,18 +2134,18 @@ double RooDataHist::sumEntries(const char* cutSpec, const char* cutRange) const
     return sumEntries();
   } else {
 
-    // Setup RooFormulaVar for cutSpec if it is present
-    std::unique_ptr<RooFormula> select;
-    if (cutSpec) {
-      select = std::make_unique<RooFormula>("select",cutSpec,*get());
-    }
+     // Setup a formula evaluator for cutSpec if it is present
+     std::unique_ptr<RooFormulaEvaluator> select;
+     if (cutSpec) {
+        select = RooFormulaUtils::makeFormulaEvaluator("select", cutSpec, *get());
+     }
 
     // Otherwise sum the weights in the event
     ROOT::Math::KahanSum<> kahanSum;
     for (Int_t i=0; i < _arrSize; i++) {
       get(i) ;
-      if ((select && select->eval() == 0.) || (cutRange && !_vars.allInRange(cutRange)))
-          continue;
+      if ((select && RooFormulaUtils::evalFormula(*select, _vars) == 0.) || (cutRange && !_vars.allInRange(cutRange)))
+         continue;
 
       kahanSum += weight(i);
     }
@@ -2303,13 +2321,50 @@ void RooDataHist::printMultiline(ostream& os, Int_t content, bool verbose, TStri
   }
 }
 
-void RooDataHist::printDataHistogram(ostream& os, RooRealVar* obs) const
+/**
+ * \brief Prints the contents of the RooDataHist to the specified output stream.
+ *
+ * This function iterates through all bins of the histogram and prints the
+ * coordinates of each bin, along with its weight and statistical error.
+ * It is designed to be robust, handling empty or invalid datasets,
+ * and works for histograms of any dimension.
+ *
+ * \param os The output stream (e.g., std::cout) to write the contents to.
+ */
+void RooDataHist::printContents(std::ostream& os) const
 {
-  for(Int_t i=0; i<obs->getBins(); ++i){
-    this->get(i);
-    obs->setBin(i);
-    os << this->weight() << " +/- " << this->weightSquared() << std::endl;
-  }
+    os << "Contents of RooDataHist \"" << GetName() << "\"" << std::endl;
+
+    if (numEntries() == 0) {
+        os << "(dataset is empty)" << std::endl;
+        return;
+    }
+
+    for (int i = 0; i < numEntries(); ++i) {
+        const RooArgSet* obs = get(i); // load i-th bin
+        os << "  Bin " << i << ": ";
+
+        bool first = true;
+        for (const auto* var : *obs) {
+            if (!first) os << ", ";
+            first = false;
+
+            os << var->GetName() << "=";
+            if (auto realVar = dynamic_cast<const RooRealVar*>(var)) {
+                os << realVar->getVal();
+            } else if (auto catVar = dynamic_cast<const RooCategory*>(var)) {
+                os << catVar->getCurrentLabel();
+            } else {
+                os << "(unsupported type)"; //added as a precaution
+            }
+        }
+
+        double lo;
+        double hi;
+        weightError(lo, hi, RooAbsData::SumW2);
+        os << ", weight=" << weight(i) << " +/- [" << lo << "," << hi << "]"
+           << std::endl;
+    }
 }
 
 

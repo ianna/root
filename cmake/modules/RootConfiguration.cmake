@@ -17,7 +17,6 @@ foreach(v 0 OFF NO FALSE N IGNORE off no false n ignore)
   set(value${v} no)
 endforeach()
 
-set(ROOT_DICTTYPE cint)
 #set(ROOT_CONFIGARGS "")
 set(top_srcdir ${CMAKE_SOURCE_DIR})
 set(top_builddir ${CMAKE_BINARY_DIR})
@@ -80,16 +79,30 @@ if(IS_ABSOLUTE ${CMAKE_INSTALL_FONTDIR})
 else()
   set(ttffontdir ${prefix}/${CMAKE_INSTALL_FONTDIR})
 endif()
-if(IS_ABSOLUTE ${CMAKE_INSTALL_JSROOTDIR})
-  set(jsrootdir ${CMAKE_INSTALL_JSROOTDIR})
+
+if(NOT "${JSROOT_CUSTOM_LOCATION}" STREQUAL "")
+  set(jsroot_config "HttpServ.JSRootPath:         ${JSROOT_CUSTOM_LOCATION}")
+elseif(IS_ABSOLUTE ${CMAKE_INSTALL_JSROOTDIR})
+  set(jsroot_config "#HttpServ.JSRootPath:         ${CMAKE_INSTALL_JSROOTDIR}")
 else()
-  set(jsrootdir ${prefix}/${CMAKE_INSTALL_JSROOTDIR})
+  set(jsroot_config "#HttpServ.JSRootPath:         ${prefix}/${CMAKE_INSTALL_JSROOTDIR}")
 endif()
+
 if(IS_ABSOLUTE ${CMAKE_INSTALL_OPENUI5DIR})
   set(openui5dir ${CMAKE_INSTALL_OPENUI5DIR})
 else()
   set(openui5dir ${prefix}/${CMAKE_INSTALL_OPENUI5DIR})
 endif()
+
+if(NOT "${OPENUI5_CUSTOM_LOCATION}" STREQUAL "")
+  set(openui5_config "WebGui.openui5src:         ${OPENUI5_CUSTOM_LOCATION}")
+elseif(IS_ABSOLUTE ${CMAKE_INSTALL_OPENUI5DIR})
+  set(openui5_config "#WebGui.openui5src:         ${CMAKE_INSTALL_OPENUI5DIR}/distribution")
+else()
+  set(openui5_config "#WebGui.openui5src:         ${prefix}/${CMAKE_INSTALL_OPENUI5DIR}/distribution")
+endif()
+
+
 if(IS_ABSOLUTE ${CMAKE_INSTALL_MACRODIR})
   set(macrodir ${CMAKE_INSTALL_MACRODIR})
 else()
@@ -104,11 +117,6 @@ if(IS_ABSOLUTE ${CMAKE_INSTALL_ICONDIR})
   set(iconpath ${CMAKE_INSTALL_ICONDIR})
 else()
   set(iconpath ${prefix}/${CMAKE_INSTALL_ICONDIR})
-endif()
-if(IS_ABSOLUTE ${CMAKE_INSTALL_CINTINCDIR})
-  set(cintincdir ${CMAKE_INSTALL_CINTINCDIR})
-else()
-  set(cintincdir ${prefix}/${CMAKE_INSTALL_CINTINCDIR})
 endif()
 if(IS_ABSOLUTE ${CMAKE_INSTALL_DOCDIR})
   set(docdir ${CMAKE_INSTALL_DOCDIR})
@@ -156,30 +164,10 @@ set(gl2pslibdir ${GL2PS_LIBRARY_DIR})
 set(gl2pslib ${GL2PS_LIBRARY})
 set(gl2psincdir ${GL2PS_INCLUDE_DIR})
 
-set(buildmysql ${value${mysql}})
-set(mysqllibdir ${MYSQL_LIBRARY_DIR})
-set(mysqllib ${MYSQL_LIBRARY})
-set(mysqlincdir ${MYSQL_INCLUDE_DIR})
-
-set(buildoracle ${value${oracle}})
-set(oraclelibdir ${ORACLE_LIBRARY_DIR})
-set(oraclelib ${ORACLE_LIBRARY})
-set(oracleincdir ${ORACLE_INCLUDE_DIR})
-
-set(buildpgsql ${value${pgsql}})
-set(pgsqllibdir ${PGSQL_LIBRARY_DIR})
-set(pgsqllib ${PGSQL_LIBRARY})
-set(pgsqlincdir ${PGSQL_INCLUDE_DIR})
-
 set(buildsqlite ${value${sqlite}})
 set(sqlitelibdir ${SQLITE_LIBRARY_DIR})
 set(sqlitelib ${SQLITE_LIBRARY})
 set(sqliteincdir ${SQLITE_INCLUDE_DIR})
-
-set(buildodbc ${value${odbc}})
-set(odbclibdir ${OCDB_LIBRARY_DIR})
-set(odbclib ${OCDB_LIBRARY})
-set(odbcincdir ${OCDB_INCLUDE_DIR})
 
 set(builddavix ${value${davix}})
 set(davixlibdir ${DAVIX_LIBRARY_DIR})
@@ -187,13 +175,21 @@ set(davixlib ${DAVIX_LIBRARY})
 set(davixincdir ${DAVIX_INCLUDE_DIR})
 if(davix)
   set(hasdavix define)
-  set(useoldwebfile no)
 else()
   set(hasdavix undef)
-  set(useoldwebfile yes)
 endif()
 
-set(buildnetxng ${value${netxng}})
+set(buildnetxng ${value${xrootd}})
+
+set(buildcurl ${value${curl}})
+set(curllibdir ${CURL_LIBRARY_DIR})
+set(curllib ${CURL_LIBRARY})
+set(curlincdir ${CURL_INCLUDE_DIR})
+if(curl)
+  set(hascurl define)
+else()
+  set(hascurl undef)
+endif()
 
 set(builddcap ${value${dcap}})
 set(dcaplibdir ${DCAP_LIBRARY_DIR})
@@ -204,11 +200,6 @@ set(buildftgl ${value${builtin_ftgl}})
 set(ftgllibdir ${FTGL_LIBRARY_DIR})
 set(ftgllibs ${FTGL_LIBRARIES})
 set(ftglincdir ${FTGL_INCLUDE_DIR})
-
-set(buildglew ${value${builtin_glew}})
-set(glewlibdir ${GLEW_LIBRARY_DIR})
-set(glewlibs ${GLEW_LIBRARIES})
-set(glewincdir ${GLEW_INCLUDE_DIR})
 
 set(buildarrow ${value${arrow}})
 set(arrowlibdir ${ARROW_LIBRARY_DIR})
@@ -278,7 +269,6 @@ set(gsllibdir)
 set(gslincdir ${GSL_INCLUDE_DIR})
 set(gslflags)
 
-set(shadowpw ${value${shadowpw}})
 set(buildmathmore ${value${mathmore}})
 set(buildroofit ${value${roofit}})
 set(buildunuran ${value${unuran}})
@@ -300,13 +290,13 @@ set(curseslib ${CURSES_LIBRARIES})
 set(curseshdr ${CURSES_HEADER_FILE})
 set(buildeditline ${value${editline}})
 set(cppunit)
-set(dicttype ${ROOT_DICTTYPE})
 
 
 find_program(PERL_EXECUTABLE perl)
 set(perl ${PERL_EXECUTABLE})
 
 find_program(CHROME_EXECUTABLE NAMES chrome.exe chromium chromium-browser chrome chrome-browser google-chrome-stable Google\ Chrome
+             HINTS /snap/bin
              PATH_SUFFIXES "Google/Chrome/Application")
 if(CHROME_EXECUTABLE)
   if(WIN32)
@@ -333,6 +323,7 @@ if(WIN32)
 endif()
 
 find_program(FIREFOX_EXECUTABLE NAMES firefox firefox-bin firefox.exe
+             HINTS /snap/bin
              PATH_SUFFIXES "Mozilla Firefox")
 if(FIREFOX_EXECUTABLE)
   message(STATUS "Found Firefox browser executable ${FIREFOX_EXECUTABLE}")
@@ -380,25 +371,30 @@ if(lz4)
 else()
   set(haslz4compression undef)
 endif()
+if(clad)
+  set(hasclad define)
+else()
+  set(hasclad undef)
+endif()
 if(cocoa)
   set(hascocoa define)
 else()
   set(hascocoa undef)
-endif()
-if(vc)
-  set(hasvc define)
-else()
-  set(hasvc undef)
 endif()
 if(vdt)
   set(hasvdt define)
 else()
   set(hasvdt undef)
 endif()
-if(veccore)
-  set(hasveccore define)
+if(ROOT_HAVE_EXPERIMENTAL_SIMD)
+  set(hasstdexperimentalsimd define)
 else()
-  set(hasveccore undef)
+  set(hasstdexperimentalsimd undef)
+endif()
+if(ROOT_EXPERIMENTAL_SIMD_PIN_AVX_ABI)
+  set(experimentalsimdpinavxabi define)
+else()
+  set(experimentalsimdpinavxabi undef)
 endif()
 if(dataframe)
   set(hasdataframe define)
@@ -410,29 +406,16 @@ if(dev)
 else()
   set(use_less_includes undef)
 endif()
-if((tbb OR builtin_tbb) AND NOT MSVC)
-  set(hastbb define)
-else()
-  set(hastbb undef)
-endif()
 if(root7)
   set(hasroot7 define)
 else()
   set(hasroot7 undef)
 endif()
 
-set(uselz4 undef)
-set(usezlib undef)
-set(uselzma undef)
-set(usezstd undef)
-set(use${compression_default} define)
-
-# cloudflare zlib is available only on x86 and aarch64 platforms with Linux
-# for other platforms we have available builtin zlib 1.2.8
-if(ZLIB_CF)
-  set(usecloudflarezlib define)
+if(ZLIB_NG)
+  set(usezlibng define)
 else()
-  set(usecloudflarezlib undef)
+  set(usezlibng undef)
 endif()
 if(runtime_cxxmodules)
   set(usecxxmodules define)
@@ -464,36 +447,31 @@ if(qt6web)
 else()
   set(hasqt6webengine undef)
 endif()
-if (tmva-cpu)
-  set(hastmvacpu define)
-else()
-  set(hastmvacpu undef)
-endif()
-if (tmva-gpu)
-  set(hastmvagpu define)
-else()
-  set(hastmvagpu undef)
-endif()
-if (tmva-cudnn)
-   set(hastmvacudnn define)
-else()
-   set(hastmvacudnn undef)
-endif()
-if (tmva-pymva)
-  set(haspymva define)
-else()
-  set(haspymva undef)
-endif()
-if (tmva-rmva)
-  set(hasrmva define)
-else()
-  set(hasrmva undef)
-endif()
+set(hastmvacpu undef)
+set(hastmvagpu undef)
+set(hastmvacudnn undef)
+if(tmva)
+  if (tmva-cpu)
+    set(hastmvacpu define)
+  endif()
+  if (tmva-gpu)
+    set(hastmvagpu define)
+  endif()
+  if (tmva-cudnn)
+     set(hastmvacudnn define)
+  endif()
+endif(tmva)
 if (uring)
   set(hasuring define)
 else()
   set(hasuring undef)
 endif()
+if (geom)
+  set(hasgeom define)
+else()
+  set(hasgeom undef)
+endif()
+
 
 CHECK_CXX_SOURCE_COMPILES("
 inline __attribute__((always_inline)) bool TestBit(unsigned long f) { return f != 0; };
@@ -513,30 +491,38 @@ else()
    set(has_found_attribute_noinline undef)
 endif()
 
-# We could just check `#ifdef __cpp_lib_hardware_interference_size`, but on at least Mac 11
-# libc++ defines that macro but is missing the actual feature
-# (see https://github.com/llvm/llvm-project/commit/174322c2737d699e199db4762aaf4217305ec465).
-# So we need to "manually" check instead.
-# `#ifdef R__HAS_HARDWARE_INTERFERENCE_SIZE` could be substituted by `#ifdef __cpp_lib_hardware_interference_size`
-# when Mac 11's life has ended (assuming the libc++ fix makes it in the next MacOS version).
-CHECK_CXX_SOURCE_COMPILES("
+# The hardware interference size must be stable across all TUs in a ROOT build, so we need to save it in RConfigure.hxx
+# Since it can vary for different compilers or tune settings, we cannot base the ABI on a value that might change,
+# even be different between compiler and interpreter, or when ROOT is compiled on a different machine.
+# For older CMake and when cross compiling, we simply fall back to 64
+if(CMAKE_VERSION VERSION_GREATER 3.24 AND NOT CMAKE_CROSSCOMPILING)
+set(test_interference_size "
 #include <new>
-using Check_t = char[std::hardware_destructive_interference_size];
-" found_hardware_interference_size)
-if(found_hardware_interference_size)
-   set(hashardwareinterferencesize define)
-else()
-   set(hashardwareinterferencesize undef)
+#include <iostream>
+int main() {
+  std::cout << std::hardware_destructive_interference_size << std::endl;
+  return 0;
+}
+")
+try_run(HARDWARE_INTERF_RUN HARDWARE_INTERF_COMPILE
+  SOURCE_FROM_VAR test_interference_size.cxx test_interference_size
+  RUN_OUTPUT_VARIABLE hardwareinterferencesize)
+endif()
+if(NOT HARDWARE_INTERF_COMPILE OR NOT HARDWARE_INTERF_RUN EQUAL 0)
+  message(STATUS "Could not detect hardware_interference_size in C++. Falling back to 64.")
+  set(hardwareinterferencesize 64)
 endif()
 
 if(webgui)
    set(root_canvas_class "TWebCanvas")
    set(root_treeviewer_class "RTreeViewer")
    set(root_geompainter_type "web")
+   set(root_jupyter_jsroot "on")
 else()
    set(root_canvas_class "TRootCanvas")
    set(root_treeviewer_class "TTreeViewer")
    set(root_geompainter_type "root")
+   set(root_jupyter_jsroot "off")
 endif()
 
 if(root7 AND webgui)
@@ -570,6 +556,19 @@ endif()
 string(REGEX MATCH "__cplusplus[=| ]([0-9]+)" __cplusplus "${__cplusplus_PPout}")
 set(__cplusplus ${CMAKE_MATCH_1}L)
 
+# To mark the build tree. Important for automatic resolution of relative paths,
+# for example to the include directory. Use custom target to ensure re-creation
+# when someone deletes the marker.
+set(build_tree_marker "${localruntimedir}/root-build-tree-marker")
+add_custom_command(
+  OUTPUT "${build_tree_marker}"
+  COMMAND ${CMAKE_COMMAND} -E touch "${build_tree_marker}"
+  COMMENT "Ensuring that \"${build_tree_marker}\" exists"
+)
+add_custom_target(ensure_build_tree_marker ALL
+  DEPENDS "${build_tree_marker}"
+)
+
 configure_file(${PROJECT_SOURCE_DIR}/config/RConfigure.in ginclude/RConfigure.h NEWLINE_STYLE UNIX)
 install(FILES ${CMAKE_BINARY_DIR}/ginclude/RConfigure.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
@@ -577,14 +576,10 @@ install(FILES ${CMAKE_BINARY_DIR}/ginclude/RConfigure.h DESTINATION ${CMAKE_INST
 execute_Process(COMMAND hostname OUTPUT_VARIABLE BuildNodeInfo OUTPUT_STRIP_TRAILING_WHITESPACE )
 
 configure_file(${CMAKE_SOURCE_DIR}/config/rootrc.in ${CMAKE_BINARY_DIR}/etc/system.rootrc @ONLY NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/rootauthrc.in ${CMAKE_BINARY_DIR}/etc/system.rootauthrc @ONLY NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/rootdaemonrc.in ${CMAKE_BINARY_DIR}/etc/system.rootdaemonrc @ONLY NEWLINE_STYLE UNIX)
 
 # file used in TROOT.cxx, not need in include/ dir and not need to install
 configure_file(${CMAKE_SOURCE_DIR}/config/RConfigOptions.in ginclude/RConfigOptions.h NEWLINE_STYLE UNIX)
 
-configure_file(${CMAKE_SOURCE_DIR}/config/Makefile-comp.in config/Makefile.comp NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/Makefile.in config/Makefile.config NEWLINE_STYLE UNIX)
 configure_file(${CMAKE_SOURCE_DIR}/config/mimes.unix.in ${CMAKE_BINARY_DIR}/etc/root.mimes NEWLINE_STYLE UNIX)
 # We need to have class.rules during configuration time to avoid silent error during generation of dictionary:
 # Error in <TClass::ReadRules()>: Cannot find rules
@@ -648,9 +643,9 @@ configure_file(${CMAKE_SOURCE_DIR}/cmake/scripts/RootUseFile.cmake.in
 
 #---To be used from the install tree--------------------------------------------------------------------------
 # Need to calculate actual relative paths from CMAKEDIR to other locations
-file(RELATIVE_PATH ROOT_CMAKE_TO_INCLUDE_DIR "${CMAKE_INSTALL_FULL_CMAKEDIR}" "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
-file(RELATIVE_PATH ROOT_CMAKE_TO_LIB_DIR "${CMAKE_INSTALL_FULL_CMAKEDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
-file(RELATIVE_PATH ROOT_CMAKE_TO_BIN_DIR "${CMAKE_INSTALL_FULL_CMAKEDIR}" "${CMAKE_INSTALL_FULL_BINDIR}")
+cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_INCLUDEDIR BASE_DIRECTORY "${CMAKE_INSTALL_FULL_CMAKEDIR}" OUTPUT_VARIABLE ROOT_CMAKE_TO_INCLUDE_DIR)
+cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR BASE_DIRECTORY "${CMAKE_INSTALL_FULL_CMAKEDIR}" OUTPUT_VARIABLE ROOT_CMAKE_TO_LIB_DIR)
+cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_BINDIR BASE_DIRECTORY "${CMAKE_INSTALL_FULL_CMAKEDIR}" OUTPUT_VARIABLE ROOT_CMAKE_TO_BIN_DIR)
 
 # '_' prefixed variables are used to construct the paths,
 # while the normal variants evaluate to full paths at runtime
@@ -723,15 +718,19 @@ else()
   # Needed by ACLIC, while in ROOT we are using everywhere C++ standard via CMake features that are requested to build target
   set(CMAKE_CXX_ACLIC_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX${CMAKE_CXX_STANDARD}_STANDARD_COMPILE_OPTION}")
   if(asan)
-    # Replace the semicolon with space so that the produced compiler invokation still makes sense
-    string (REPLACE ";" " " ASAN_EXTRA_CXX_FLAGS_STR "${ASAN_EXTRA_CXX_FLAGS}")
-    set(CMAKE_CXX_ACLIC_FLAGS "${CMAKE_CXX_ACLIC_FLAGS} ${ASAN_EXTRA_CXX_FLAGS_STR}")
+    set(CMAKE_CXX_ACLIC_FLAGS "${CMAKE_CXX_ACLIC_FLAGS} ${ASAN_EXTRA_CXX_FLAGS}")
   endif()
-  execute_process(COMMAND ${CMAKE_SOURCE_DIR}/cmake/unix/compiledata.sh
+  if(ROOT_COMPILEDATA_IGNORE_BUILD_NODE_CHANGES)
+    # Only set the compiledata parameter if the CMake variable is 'true'
+    set(local_ROOT_COMPILEDATA_IGNORE_BUILD_NODE_CHANGES ${ROOT_COMPILEDATA_IGNORE_BUILD_NODE_CHANGES})
+  endif()
+  execute_process(COMMAND bash ${CMAKE_SOURCE_DIR}/cmake/unix/compiledata.sh
     ${CMAKE_BINARY_DIR}/ginclude/compiledata.h "${CMAKE_CXX_COMPILER}"
         "${CMAKE_CXX_FLAGS_RELEASE}" "${CMAKE_CXX_FLAGS_DEBUG}" "${CMAKE_CXX_ACLIC_FLAGS}"
         "${CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS}" "${CMAKE_EXE_LINKER_FLAGS}" "so"
-        "${libdir}" "-lCore" "-lRint" "${incdir}" "" "" "${ROOT_ARCHITECTURE}" "${ROOTBUILD}")
+        "${libdir}" "-lCore" "-lRint" "" "" "${ROOT_ARCHITECTURE}" "${ROOTBUILD}"
+        "${local_ROOT_COMPILEDATA_IGNORE_BUILD_NODE_CHANGES}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/cmake/unix/compiledata.sh)
 endif()
 
 #---Get the values of ROOT_ALL_OPTIONS and CMAKE_CXX_FLAGS provided by the user in the command line
@@ -739,19 +738,22 @@ set(all_features ${ROOT_ALL_OPTIONS})
 set(usercflags ${CMAKE_CXX_FLAGS-CACHED})
 file(REMOVE ${CMAKE_BINARY_DIR}/installtree/root-config)
 configure_file(${CMAKE_SOURCE_DIR}/config/root-config.in ${CMAKE_BINARY_DIR}/installtree/root-config @ONLY NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.sh @ONLY NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.csh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.csh @ONLY NEWLINE_STYLE UNIX)
-configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.fish ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.fish @ONLY NEWLINE_STYLE UNIX)
+if(thisroot_scripts)
+  configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.sh @ONLY NEWLINE_STYLE UNIX)
+  configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.csh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.csh @ONLY NEWLINE_STYLE UNIX)
+  configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.fish ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.fish @ONLY NEWLINE_STYLE UNIX)
+  list(APPEND list_of_thisroot_scripts thisroot.sh thisroot.csh thisroot.fish setxrd.csh)
+endif()
 configure_file(${CMAKE_SOURCE_DIR}/config/setxrd.csh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/setxrd.csh COPYONLY)
 configure_file(${CMAKE_SOURCE_DIR}/config/setxrd.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/setxrd.sh COPYONLY)
-configure_file(${CMAKE_SOURCE_DIR}/config/proofserv.in ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/proofserv @ONLY NEWLINE_STYLE UNIX)
 configure_file(${CMAKE_SOURCE_DIR}/config/roots.in ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/roots @ONLY NEWLINE_STYLE UNIX)
 configure_file(${CMAKE_SOURCE_DIR}/config/rootssh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rootssh @ONLY NEWLINE_STYLE UNIX)
 if(WIN32)
-  set(thisrootbat ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.bat)
-  set(thisrootps1 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.ps1)
-  configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.bat ${thisrootbat} @ONLY)
-  configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.ps1 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.ps1 @ONLY)
+  if(thisroot_scripts)
+    configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.bat ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.bat @ONLY)
+    configure_file(${CMAKE_SOURCE_DIR}/config/thisroot.ps1 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.ps1 @ONLY)
+    list(APPEND list_of_thisroot_scripts thisroot.bat thisroot.ps1)
+  endif()
   configure_file(${CMAKE_SOURCE_DIR}/config/root.rc.in ${CMAKE_BINARY_DIR}/etc/root.rc @ONLY)
   configure_file(${CMAKE_SOURCE_DIR}/config/root-manifest.xml.in ${CMAKE_BINARY_DIR}/etc/root-manifest.xml @ONLY)
   install(FILES ${CMAKE_SOURCE_DIR}/cmake/win/w32pragma.h  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT headers)
@@ -776,21 +778,22 @@ if(MSVC)
   DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-install(FILES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.sh
-              ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.csh
-              ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/thisroot.fish
-              ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/setxrd.csh
-              ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/setxrd.sh
-              ${thisrootbat}
-              ${thisrootps1}
-              PERMISSIONS OWNER_WRITE OWNER_READ
-                          GROUP_READ
-                          WORLD_READ
-              DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(DEFINED list_of_thisroot_scripts)
+  # Prepend runtime output directory to list of setup scripts
+  set(final_list_of_thisroot_scripts "")
+  foreach(script IN LISTS list_of_thisroot_scripts)
+      list(APPEND final_list_of_thisroot_scripts "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${script}")
+  endforeach()
+
+  install(FILES ${final_list_of_thisroot_scripts}
+                PERMISSIONS OWNER_WRITE OWNER_READ
+                            GROUP_READ
+                            WORLD_READ
+                DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
 install(FILES ${CMAKE_BINARY_DIR}/installtree/root-config
               ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/roots
-              ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/proofserv
               ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rootssh
               PERMISSIONS OWNER_EXECUTE OWNER_WRITE OWNER_READ
                           GROUP_EXECUTE GROUP_READ
@@ -803,16 +806,7 @@ install(FILES ${CMAKE_BINARY_DIR}/ginclude/RConfigOptions.h
 
 install(FILES ${CMAKE_BINARY_DIR}/etc/root.mimes
               ${CMAKE_BINARY_DIR}/etc/system.rootrc
-              ${CMAKE_BINARY_DIR}/etc/system.rootauthrc
-              ${CMAKE_BINARY_DIR}/etc/system.rootdaemonrc
               DESTINATION ${CMAKE_INSTALL_SYSCONFDIR})
-
-if(NOT gnuinstall)
-  install(FILES ${CMAKE_BINARY_DIR}/config/Makefile.comp
-                ${CMAKE_BINARY_DIR}/config/Makefile.config
-                DESTINATION config)
-endif()
-
 
 endfunction()
 RootConfigure()

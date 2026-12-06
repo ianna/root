@@ -91,6 +91,7 @@ private:
 }
 
 class TBranch : public TNamed, public TAttFill {
+public:
    using TIOFeatures = ROOT::TIOFeatures;
 
 protected:
@@ -102,11 +103,19 @@ protected:
 
    /// TBranch status bits
    enum EStatusBits {
+// clang++ <v20 (-Wshadow) does not like this shadowing of global variables in this header. Let's silence warning:
+#if defined(__clang__) && __clang_major__ < 20
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wshadow"
+#endif
       kDoNotProcess = ::kDoNotProcess, ///< Active bit for branches
       kIsClone      = ::kIsClone,      ///< To indicate a TBranchClones
       kBranchObject = ::kBranchObject, ///< Branch is a TObject*
       kBranchAny    = ::kBranchAny,    ///< Branch is an object*
-      // kMapObject    = kBranchObject | kBranchAny;
+      // kMapObject    = ::kMapObject;    ///< kBranchObject | kBranchAny;
+#if defined(__clang__) && __clang_major__ < 20
+#pragma clang diagnostic pop
+#endif
       kAutoDelete   = BIT(15),
 
       kDoNotUseBufferMap = BIT(22)     ///< If set, at least one of the entry in the branch will use the buffer's map of classname and objects.
@@ -176,7 +185,7 @@ protected:
 
    TString  GetRealFileName() const;
 
-   virtual void SetAddressImpl(void *addr, bool /* implied */) { SetAddress(addr); }
+   virtual void SetAddressImpl(void *addr, bool /* implied */, Int_t /* offset */) { SetAddress(addr); }
 
 private:
    Int_t    GetBasketAndFirst(TBasket*& basket, Long64_t& first, TBuffer* user_buffer);
@@ -270,7 +279,7 @@ public:
    virtual void      SetAddress(void *add);
    virtual void      SetObject(void *objadd);
    virtual void      SetAutoDelete(bool autodel=true);
-   virtual void      SetBasketSize(Int_t buffsize);
+   virtual void      SetBasketSize(Int_t bufsize);
    virtual void      SetBufferAddress(TBuffer *entryBuffer);
            void      SetCompressionAlgorithm(Int_t algorithm = ROOT::RCompressionSetting::EAlgorithm::kUseGlobal);
            void      SetCompressionLevel(Int_t level = ROOT::RCompressionSetting::ELevel::kUseMin);

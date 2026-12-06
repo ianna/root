@@ -54,7 +54,6 @@ Analysis of k-nearest neighbor.
 
 REGISTER_METHOD(KNN)
 
-ClassImp(TMVA::MethodKNN);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// standard constructor
@@ -287,7 +286,6 @@ void TMVA::MethodKNN::Train()
    // create kd-tree (binary tree) structure
    MakeKNN();
 
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

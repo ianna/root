@@ -4,6 +4,8 @@
 #include <RooConstVar.h>
 #include <RooDataHist.h>
 #include <RooDataSet.h>
+#include <RooFit/Detail/NormalizationHelpers.h>
+#include <RooFit/Evaluator.h>
 #include <RooFormulaVar.h>
 #include <RooGenericPdf.h>
 #include <RooHelpers.h>
@@ -114,7 +116,7 @@ TEST(RooRealIntegral, IntegrateFuncWithShapeServers)
 {
    using namespace RooFit;
 
-   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumIntegration, true};
+   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumericIntegration, true};
 
    RooWorkspace ws;
    ws.factory("Product::mu_mod({mu[-0.005, -5.0, 5.0], 10.0})");
@@ -232,7 +234,7 @@ TEST(RooRealIntegral, UseCloneAsIntegrationVariable2)
 TEST(RooRealIntegral, DISABLED_Issue11476)
 {
    // Silence the info about numeric integration because we don't care about it
-   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumIntegration, true};
+   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumericIntegration, true};
 
    RooWorkspace ws{"ws"};
    ws.factory("Gaussian::gs(x[0,10], mu[2, 0, 10], sg[2, 0.1, 10])");
@@ -269,7 +271,7 @@ class LevelTest : public testing::TestWithParam<int> {
    void SetUp() override { _level = GetParam(); }
 
 protected:
-   int _level;
+   int _level = 0;
 
 private:
    std::unique_ptr<RooHelpers::LocalChangeMsgLevel> _changeMsgLvl;
@@ -278,7 +280,7 @@ private:
 /// Related to GitHub issue #11814.
 TEST_P(LevelTest, ProjectConditional)
 {
-   RooHelpers::HijackMessageStream hijack(RooFit::INFO, RooFit::NumIntegration);
+   RooHelpers::HijackMessageStream hijack(RooFit::INFO, RooFit::NumericIntegration);
 
    constexpr bool verbose = false;
 
@@ -363,6 +365,8 @@ INSTANTIATE_TEST_SUITE_P(RooRealIntegral, LevelTest, testing::Values(1, 2, 3),
 // clones because RooFit considers them identical. Covers GitHub issue #12646.
 TEST(RooRealIntegral, RooLinearVarModelIntegratedOverVariableClones)
 {
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
    RooWorkspace ws;
    ws.factory("LinearVar::x2(x[0, 1], 1, 0)");
    ws.factory("LinearVar::y2(y[0, 1], 1, 0)");
@@ -387,11 +391,106 @@ TEST(RooRealIntegral, RooLinearVarModelIntegratedOverVariableClones)
    EXPECT_TRUE(static_cast<RooRealIntegral &>(*integral2).numIntRealVars().empty());
 }
 
+// Make sure the RooBinIntegrator gives correct results when the integration
+// range boundaries lie inside the bins of the integrand, i.e. the range cuts
+// through bins. Previously, the RooBinIntegrator only summed the bins that were
+// fully contained in the range and dropped the partial bins at the edges,
+// because the integration limits were not added as the outermost bin
+// boundaries. Covers GitHub issue #22858.
+TEST(RooRealIntegral, RooBinIntegratorPartialRange)
+{
+   using namespace RooFit;
+
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0., 10.};
+   x.setBins(5); // five bins of width 2: edges at 0, 2, 4, 6, 8, 10
+
+   const double heights[5] = {1.0, 3.0, 2.0, 4.0, 1.5};
+
+   RooDataHist dh{"dh", "", x};
+   for (int i = 0; i < 5; ++i) {
+      dh.set(i, heights[i], 0.0);
+   }
+
+   // We compare the analytic RooHistPdf integral (which is known to be correct)
+   // against the numeric one that uses the RooBinIntegrator, for various ranges
+   // that cut through the bins in different ways.
+   auto checkRange = [&](const char *name, double lo, double hi) {
+      x.setRange(name, lo, hi);
+
+      RooHistPdf analytic{"analytic", "", x, dh, 0};
+      RooHistPdf numeric{"numeric", "", x, dh, 0};
+      numeric.forceNumInt(true);
+
+      std::unique_ptr<RooAbsReal> integAna{analytic.createIntegral(x, Range(name))};
+      std::unique_ptr<RooAbsReal> integNum{numeric.createIntegral(x, Range(name))};
+
+      EXPECT_NEAR(integNum->getVal(), integAna->getVal(), 1e-12)
+         << "RooBinIntegrator disagrees with the analytic integral for range [" << lo << ", " << hi << "]";
+   };
+
+   checkRange("full", 0.0, 10.0);      // full range
+   checkRange("partial", 3.0, 7.0);    // both boundaries cut through bins (the original report)
+   checkRange("aligned", 2.0, 8.0);    // boundaries coincide with bin edges
+   checkRange("singlebin", 3.0, 3.5);  // range entirely inside a single bin
+   checkRange("leftpart", 3.0, 10.0);  // only the lower boundary cuts through a bin
+   checkRange("rightpart", 0.0, 7.0);  // only the upper boundary cuts through a bin
+
+   // Explicitly check the value from the original bug report as well.
+   x.setRange("report", 3.0, 7.0);
+   RooHistPdf numeric{"numeric", "", x, dh, 0};
+   numeric.forceNumInt(true);
+   std::unique_ptr<RooAbsReal> integNum{numeric.createIntegral(x, Range("report"))};
+   const double binWidth = 2.0;
+   const double expected = (heights[1] * 1.0 + heights[2] * 2.0 + heights[3] * 1.0) / binWidth; // = 5.5
+   EXPECT_NEAR(integNum->getVal(), expected, 1e-12);
+}
+
+// Like RooBinIntegratorPartialRange, but for a two-dimensional integrand to
+// make sure the fix for GitHub issue #22858 also holds for the N-dimensional
+// recursive integration path, where the range cuts through bins in every
+// dimension. This is the case most likely to regress silently.
+TEST(RooRealIntegral, RooBinIntegratorPartialRange2D)
+{
+   using namespace RooFit;
+
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0., 10.};
+   RooRealVar y{"y", "y", 0., 6.};
+   x.setBins(5); // edges at 0, 2, 4, 6, 8, 10
+   y.setBins(3); // edges at 0, 2, 4, 6
+
+   RooDataHist dh{"dh", "", {x, y}};
+   // Fill all 5x3 bins with distinct, non-trivial heights.
+   for (int i = 0; i < dh.numEntries(); ++i) {
+      dh.get(i);
+      dh.set(i, 1.0 + 0.5 * i, 0.0);
+   }
+
+   // The sub-ranges cut through the bins in both dimensions.
+   x.setRange("sub", 3.0, 7.0); // cuts the x bins [2,4] and [6,8]
+   y.setRange("sub", 1.0, 5.0); // cuts the y bins [0,2] and [4,6]
+
+   RooHistPdf analytic{"analytic", "", {x, y}, dh, 0};
+   RooHistPdf numeric{"numeric", "", {x, y}, dh, 0};
+   numeric.forceNumInt(true);
+
+   std::unique_ptr<RooAbsReal> integAna{analytic.createIntegral({x, y}, Range("sub"))};
+   std::unique_ptr<RooAbsReal> integNum{numeric.createIntegral({x, y}, Range("sub"))};
+
+   EXPECT_NEAR(integNum->getVal(), integAna->getVal(), 1e-12)
+      << "RooBinIntegrator disagrees with the analytic integral for the 2D sub-range";
+}
+
 // Make sure that RooFit realizes that Gaussian(x, mu, sigma(x)) needs to be
 // integrated analytically.
 // Covers GitHub issue #14320.
 TEST(RooRealIntegral, GaussianWithSigmaDependingOnX)
 {
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
    RooWorkspace ws;
    ws.factory("x[100., 1000.]");
    ws.factory("expr::res('0.07 * x + 2.0',x)");
@@ -409,4 +508,51 @@ TEST(RooRealIntegral, GaussianWithSigmaDependingOnX)
    double val2 = integ2->getVal();
 
    EXPECT_EQ(val1, val2);
+}
+
+// The integral owns clones of the integration variables that the function
+// doesn't depend on. A copy needs its own clones, because the RooGenProdProj
+// keeps only copies of its partial integrals and deletes the originals.
+TEST(RooRealIntegral, CopyOwnsFactorizedObservables)
+{
+   RooRealVar x{"x", "x", 0.0, 2.0};
+   RooRealVar y{"y", "y", 0.0, 5.0};
+   RooFormulaVar func{"func", "x[0]", {x}};
+
+   std::unique_ptr<RooAbsReal> integral{func.createIntegral({x, y})};
+   std::unique_ptr<RooAbsReal> copy{static_cast<RooAbsReal *>(integral->clone())};
+
+   RooAbsArg *originalY = integral->findServer("y");
+   RooAbsArg *copyY = copy->findServer("y");
+   ASSERT_NE(originalY, nullptr);
+   ASSERT_NE(copyY, nullptr);
+   EXPECT_NE(copyY, originalY);
+
+   const double ref = integral->getVal();
+   EXPECT_NEAR(ref, 2.0 * 5.0, 1e-8);
+   integral.reset();
+   EXPECT_DOUBLE_EQ(copy->getVal(), ref);
+}
+
+// An integral without normalization set normalizes the integrand like
+// getVal() does, only over the variables of the normalization set that it
+// depends on. Otherwise, the compiled integral of a pdf over its observables,
+// used for example as the yield of a RooAddPdf, depended on the range of the
+// observables of the RooAddPdf.
+TEST(RooRealIntegral, CompiledIntegralWithoutNormSet)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0.0, 10.0};
+   RooRealVar y{"y", "y", 0.0, 2.0};
+   RooGenericPdf pdfY{"pdf_y", "1.0 + x[0]", {y}};
+
+   std::unique_ptr<RooAbsReal> integral{pdfY.createIntegral(y)};
+
+   RooArgSet normSet{x};
+   std::unique_ptr<RooAbsReal> compiled{RooFit::Detail::compileForNormSet(*integral, normSet)};
+   RooFit::Evaluator evaluator{*compiled};
+
+   EXPECT_NEAR(integral->getVal(normSet), 4.0, 1e-8);
+   EXPECT_NEAR(evaluator.run()[0], 4.0, 1e-8);
 }

@@ -1,6 +1,5 @@
 // Author: Sergey Linev <S.Linev@gsi.de>
 // Date: 2017-06-29
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2023, Rene Brun and Fons Rademakers.               *
@@ -68,13 +67,14 @@ namespace ROOT {
 class RQt6WebDisplayHandle : public RWebDisplayHandle {
 protected:
 
-   RootWebView *fView{nullptr};  ///< pointer on widget, need to release when handle is destroyed
+   RootWebView *fView = nullptr;  ///< pointer on widget, need to release when handle is destroyed
+   bool fDeleteView = true;       ///< is view must be deleted
 
    class Qt6Creator : public Creator {
-      QApplication *qapp{nullptr};  ///< created QApplication
-      int qargc{1};                 ///< arg counter
-      char *qargv[2];               ///< arg values
-      std::unique_ptr<TQt6Timer> fTimer; ///< timer to process ROOT events
+      QApplication *qapp = nullptr;        ///< created QApplication
+      int qargc = 1;                       ///< arg counter
+      char *qargv[2] = {nullptr, nullptr}; ///< arg values
+      std::unique_ptr<TQt6Timer> fTimer;   ///< timer to process ROOT events
       std::unique_ptr<RootUrlSchemeHandler> fHandler; ///< specialized handler
    public:
 
@@ -82,12 +82,16 @@ protected:
 
       ~Qt6Creator() override
       {
-         /** Code executed during exit and sometime crashes.
-          *  Disable it, while not clear if defaultProfile can be still used - seems to be not */
-         // if (fHandler)
-         //   QWebEngineProfile::defaultProfile()->removeUrlSchemeHandler(fHandler.get());
+         /** Code executed during program exit and sometime crashes.
+          * It can be that ROOT libraries already partially unloaded
+          * Therefore disable objects cleanup when gSystem already vansihed */
 
-         R__LOG_DEBUG(0, QtWebDisplayLog()) << "Deleting Qt6Creator";
+         if (!gSystem) {
+            fHandler.release();
+            fTimer.release();
+         } else  if (fHandler && QWebEngineProfile::defaultProfile()) {
+            QWebEngineProfile::defaultProfile()->removeUrlSchemeHandler(fHandler.get());
+         }
       }
 
       std::unique_ptr<RWebDisplayHandle> Display(const RWebDisplayArgs &args) override
@@ -111,7 +115,7 @@ protected:
          // create timer to process Qt events from inside ROOT process events
          // very much improve performance, even when Qt even loop runs by QApplication normally
          if (!fTimer && !args.IsHeadless()) {
-            Int_t interval = gEnv->GetValue("WebGui.Qt5Timer", 1);
+            Int_t interval = gEnv->GetValue("WebGui.Qt6Timer", 10);
             if (interval > 0) {
                fTimer = std::make_unique<TQt6Timer>(interval, kTRUE);
                fTimer->TurnOn();
@@ -139,7 +143,13 @@ protected:
          RootWebView *view = new RootWebView(qparent, args.GetWidth(), args.GetHeight(), args.GetX(), args.GetY());
 
          if (!args.IsHeadless()) {
-            if (!qparent) handle->fView = view;
+            if (!qparent) {
+               handle->fView = view;
+               if (!args.IsStandalone()) {
+                  handle->fDeleteView = false;
+                  view->setAttribute(Qt::WA_DeleteOnClose);
+               }
+            }
             view->load(QUrl(fullurl));
             view->show();
          } else {
@@ -217,7 +227,7 @@ public:
    ~RQt6WebDisplayHandle() override
    {
       // now view can be safely destroyed
-      if (fView) {
+      if (fView && fDeleteView) {
          delete fView;
          fView = nullptr;
       }

@@ -20,6 +20,7 @@
 #include <RooBernstein.h>
 #include <RooBifurGauss.h>
 #include <RooCBShape.h>
+#include <RooCategory.h>
 #include <RooChebychev.h>
 #include <RooConstVar.h>
 #include <RooConstraintSum.h>
@@ -30,6 +31,8 @@
 #include <RooFit/Detail/RooNLLVarNew.h>
 #include <RooFit/Detail/RooNormalizedPdf.h>
 #include <RooFormulaVar.h>
+#include <RooFunctor1DBinding.h>
+#include <RooFunctorBinding.h>
 #include <RooGamma.h>
 #include <RooGaussian.h>
 #include <RooGenericPdf.h>
@@ -37,7 +40,9 @@
 #include <RooHistPdf.h>
 #include <RooLandau.h>
 #include <RooLognormal.h>
+#include <RooMultiPdf.h>
 #include <RooMultiVarGaussian.h>
+#include <RooONNXFunc.h>
 #include <RooParamHistFunc.h>
 #include <RooPoisson.h>
 #include <RooPolyVar.h>
@@ -50,19 +55,48 @@
 #include <RooRealSumPdf.h>
 #include <RooRealVar.h>
 #include <RooRecursiveFraction.h>
+#include <RooSimultaneous.h>
 #include <RooStats/HistFactory/FlexibleInterpVar.h>
 #include <RooStats/HistFactory/ParamHistFunc.h>
 #include <RooStats/HistFactory/PiecewiseInterpolation.h>
 #include <RooUniform.h>
+#include <RooWrapperPdf.h>
 
 #include "RooFitImplHelpers.h"
 
 #include <TInterpreter.h>
 
-namespace RooFit {
-namespace Experimental {
+#include <locale>
+#include <unordered_set>
+
+namespace RooFit::Experimental {
 
 namespace {
+
+/// Code for the sum of the logarithms of the given servers of `in`. Each term
+/// is added in a separate statement, because the compiler and Clad recurse for
+/// every operator of an expression, which overflows the stack for sums with
+/// several thousand terms.
+std::string sumOfLogs(RooAbsArg const &in, RooAbsCollection const &args, CodegenContext &ctx)
+{
+   const std::string sum = ctx.getTmpVarName();
+   ctx.addToCodeBody(&in, "double " + sum + " = 0.0;\n");
+   for (RooAbsArg *arg : args) {
+      ctx.addToCodeBody(&in, sum + " += " + ctx.getLogResult(*arg) + ";\n");
+   }
+   return sum;
+}
+
+// Return a stringy-field version of the value, formatted to maximum precision.
+std::string doubleToString(double val)
+{
+   std::stringstream ss;
+   // The formatting must not depend on the global locale: a comma decimal
+   // separator (e.g. from a German locale) would corrupt the generated C++.
+   ss.imbue(std::locale::classic());
+   ss << std::setprecision(std::numeric_limits<double>::max_digits10) << val;
+   return ss.str();
+}
 
 std::string mathFunc(std::string const &name)
 {
@@ -88,13 +122,28 @@ void rooHistTranslateImpl(RooAbsArg const &arg, CodegenContext &ctx, int intOrde
    }
    std::string const &offset = dataHist.calculateTreeIndexForCodeSquash(ctx, obs);
    std::string weightArr = dataHist.declWeightArrayForCodeSquash(ctx, correctForBinSize);
-   ctx.addResult(&arg, "*(" + weightArr + " + " + offset + ")");
+   ctx.addResult(&arg, "(" + weightArr + ")[" + offset + "]");
 }
 
-std::string realSumPdfTranslateImpl(CodegenContext &ctx, RooAbsArg const &arg, RooArgList const &funcList,
-                                    RooArgList const &coefList, bool normalize)
+std::string
+realSumPdfTranslateImpl(CodegenContext &ctx, RooArgList const &funcList, RooArgList const &coefList, bool normalize)
 {
    bool noLastCoeff = funcList.size() != coefList.size();
+
+   // Decide the scope from the inputs rather than from the RooRealSumPdf
+   // itself: this function is also used for the integral of the sum, whose
+   // inputs are the integrals of the components. Those usually don't depend
+   // on the data even though the sum does, and then the code must not end up
+   // inside the event loop, because the integral is also the expected number
+   // of events that the extended likelihood uses after the loop.
+   bool scopeIndependent = true;
+   for (RooAbsArg const *func : funcList) {
+      scopeIndependent = scopeIndependent && ctx.isScopeIndependent(func);
+   }
+   for (RooAbsArg const *coef : coefList) {
+      scopeIndependent = scopeIndependent && ctx.isScopeIndependent(coef);
+   }
+   auto addCode = [&](std::string const &code) { ctx.addToCodeBody(code, scopeIndependent); };
 
    std::string const &funcName = ctx.buildArg(funcList);
    std::string const &coeffName = ctx.buildArg(coefList);
@@ -102,7 +151,7 @@ std::string realSumPdfTranslateImpl(CodegenContext &ctx, RooAbsArg const &arg, R
 
    std::string sum = ctx.getTmpVarName();
    std::string coeffSum = ctx.getTmpVarName();
-   ctx.addToCodeBody(&arg, "double " + sum + " = 0;\ndouble " + coeffSum + "= 0;\n");
+   addCode("double " + sum + " = 0;\ndouble " + coeffSum + "= 0;\n");
 
    std::string iterator = "i_" + ctx.getTmpVarName();
    std::string subscriptExpr = "[" + iterator + "]";
@@ -117,7 +166,7 @@ std::string realSumPdfTranslateImpl(CodegenContext &ctx, RooAbsArg const &arg, R
    } else if (normalize) {
       code += sum + " /= " + coeffSum + ";\n";
    }
-   ctx.addToCodeBody(&arg, code);
+   addCode(code);
 
    return sum;
 }
@@ -126,10 +175,10 @@ std::string realSumPdfTranslateImpl(CodegenContext &ctx, RooAbsArg const &arg, R
 
 void codegenImpl(RooFit::Detail::RooFixedProdPdf &arg, CodegenContext &ctx)
 {
-   if (arg.cache()._isRearranged) {
-      ctx.addResult(&arg, ctx.buildCall(mathFunc("ratio"), *arg.cache()._rearrangedNum, *arg.cache()._rearrangedDen));
+   if (arg.isRearranged()) {
+      ctx.addResult(&arg, ctx.buildCall(mathFunc("ratio"), *arg.rearrangedNum(), *arg.rearrangedDen()));
    } else {
-      ctx.addResult(&arg, ctx.buildCall(mathFunc("product"), arg.cache()._partList, arg.cache()._partList.size()));
+      ctx.addResult(&arg, ctx.buildCall(mathFunc("product"), *arg.partList(), arg.partList()->size()));
    }
 }
 
@@ -171,6 +220,7 @@ void codegenImpl(PiecewiseInterpolation &arg, CodegenContext &ctx)
    std::vector<double> valsNominal;
    std::vector<double> valsLow;
    std::vector<double> valsHigh;
+   valsNominal.reserve(nBins);
    for (int i = 0; i < nBins; ++i) {
       valsNominal.push_back(nomHist.weight(i));
    }
@@ -229,7 +279,7 @@ void codegenImpl(RooAbsArg &arg, CodegenContext &ctx)
 
 void codegenImpl(RooAddPdf &arg, CodegenContext &ctx)
 {
-   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg, arg.pdfList(), arg.coefList(), true));
+   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg.pdfList(), arg.coefList(), true));
 }
 
 void codegenImpl(RooMultiVarGaussian &arg, CodegenContext &ctx)
@@ -238,6 +288,91 @@ void codegenImpl(RooMultiVarGaussian &arg, CodegenContext &ctx)
    std::span<const double> covISpan{covI.GetMatrixArray(), static_cast<size_t>(covI.GetNoElements())};
    ctx.addResult(&arg,
                  ctx.buildCall(mathFunc("multiVarGaussian"), arg.xVec().size(), arg.xVec(), arg.muVec(), covISpan));
+}
+
+void codegenImpl(RooMultiPdf &arg, CodegenContext &ctx)
+{
+   int numPdfs = arg.getNumPdfs();
+
+   // MathFunc call
+
+   // The value of this number should be discussed. Beyound a certain number of
+   // indices MathFunc call becomes more efficient.
+   if (numPdfs > 2) {
+      ctx.addResult(&arg, ctx.buildCall(mathFunc("multipdf"), arg.indexCategory(), arg.getPdfList()));
+
+      std::cout << "MathFunc call used\n";
+
+   } else {
+
+      // Ternary nested expression
+      std::string indexExpr = ctx.getResult(arg.indexCategory());
+
+      // int numPdfs = arg.getNumPdfs();
+      std::string expr;
+
+      for (int i = 0; i < numPdfs; ++i) {
+         RooAbsPdf *pdf = arg.getPdf(i);
+         std::string pdfExpr = ctx.getResult(*pdf);
+
+         expr += "(" + indexExpr + " == " + std::to_string(i) + " ? (" + pdfExpr + ") : ";
+      }
+
+      expr += "0.0";
+      expr += std::string(numPdfs, ')'); // Close all ternary operators
+
+      ctx.addResult(&arg, expr);
+      std::cout << "Ternary expression call used \n";
+   }
+}
+
+void codegenImpl(RooSimultaneous &arg, CodegenContext &ctx)
+{
+   // A RooSimultaneous appears as a node in the compute graph only when its
+   // index category is not an observable (see the "switch mode" in
+   // RooSimultaneous::compileForNormSet()): its value is then the one of the
+   // component selected by the current category state, like for RooMultiPdf.
+   // With an observable index category, the likelihood is decomposed into
+   // per-channel terms and the RooSimultaneous itself is never translated.
+   if (!arg.indexCat().isFundamental()) {
+      std::stringstream errorMsg;
+      errorMsg << "RooSimultaneous \"" << arg.GetName()
+               << "\" with a derived, non-observable index category can't be translated.";
+      oocoutE(&arg, Minimization) << errorMsg.str() << std::endl;
+      throw std::runtime_error(errorMsg.str());
+   }
+
+   std::string const &indexExpr = ctx.getResult(arg.indexCat());
+
+   // Nested ternary expression that selects the pdf matching the category
+   // state, keyed on the state index numbers.
+   std::string expr;
+   std::size_t numStates = 0;
+   for (auto const &nameIdx : arg.indexCat()) {
+      RooAbsPdf *pdf = arg.getPdf(nameIdx.first.c_str());
+      if (!pdf) {
+         continue;
+      }
+      expr += "(" + indexExpr + " == " + std::to_string(nameIdx.second) + " ? (" + ctx.getResult(*pdf) + ") : ";
+      ++numStates;
+   }
+   expr += "0.0" + std::string(numStates, ')');
+
+   ctx.addResult(&arg, expr);
+}
+
+// RooCategory index added.
+void codegenImpl(RooCategory &arg, CodegenContext &ctx)
+{
+   int idx = ctx.observableIndexOf(arg);
+   if (idx < 0) {
+
+      idx = 1;
+      ctx.addVecObs(arg.GetName(), idx);
+   }
+
+   std::string result = std::to_string(arg.getCurrentIndex());
+   ctx.addResult(&arg, result);
 }
 
 void codegenImpl(RooAddition &arg, CodegenContext &ctx)
@@ -259,7 +394,7 @@ void codegenImpl(RooAddition &arg, CodegenContext &ctx)
             result += '+';
          continue;
       }
-      result += ctx.buildFunction(*component, ctx.outputSizes()) + "(params, obs, xlArr)";
+      result += ctx.buildFunction(*component, ctx.dependsOnData()) + "(params, obs, xlArr)";
       ++i;
       if (i < arg.list().size())
          result += '+';
@@ -302,20 +437,104 @@ void codegenImpl(RooChebychev &arg, CodegenContext &ctx)
 
 void codegenImpl(RooConstVar &arg, CodegenContext &ctx)
 {
-   // Just return a stringy-field version of the const value.
-   // Formats to the maximum precision.
-   constexpr auto max_precision{std::numeric_limits<double>::digits10 + 1};
-   std::stringstream ss;
-   ss.precision(max_precision);
-   // Just use toString to make sure we do not output 'inf'.
-   // This is really ugly for large numbers...
-   ss << std::fixed << RooNumber::toString(arg.getVal());
-   ctx.addResult(&arg, ss.str());
+   ctx.addResult(&arg, doubleToString(arg.getVal()));
 }
 
 void codegenImpl(RooConstraintSum &arg, CodegenContext &ctx)
 {
-   ctx.addResult(&arg, ctx.buildCall(mathFunc("constraintSum"), arg.list(), arg.list().size()));
+   ctx.addResult(&arg, "-" + sumOfLogs(arg, arg.list(), ctx));
+}
+
+// Generate RooFit codegen wrappers for RooFunctorBinding and similar objects,
+// emitting both the primal function call and its gradient pullback for
+// Clad-based AD.
+template <class RooArg_t>
+void functorCodegenImpl(RooArg_t &arg, RooArgList const &variables, CodegenContext &ctx)
+{
+   constexpr bool is1D =
+      std::is_same_v<RooArg_t, RooFunctor1DBinding> || std::is_same_v<RooArg_t, RooFunctor1DPdfBinding>;
+   using GradFunc_t =
+      std::conditional_t<is1D, ROOT::Math::IGradientFunctionOneDim, ROOT::Math::IGradientFunctionMultiDim>;
+
+   // The generated code calls the gradient interface, so it needs the address of that subobject. The bindings only
+   // store a pointer to the function interface, which is a virtual base of the gradient interface: the two addresses
+   // differ in general, for example with the MSVC ABI, which places virtual bases at the end of the object. Only a
+   // dynamic_cast can get from one to the other.
+   auto *gradFunc = arg.function()->HasGradient() ? dynamic_cast<GradFunc_t const *>(arg.function()) : nullptr;
+   if (!gradFunc) {
+      std::stringstream errorMsg;
+      errorMsg << "Functor wrapped by \"" << arg.GetName() << "\" doesn't provide a gradient function."
+               << " RooFit codegen is therefore not supported.";
+      oocoutE(&arg, InputArguments) << errorMsg.str() << std::endl;
+      throw std::runtime_error(errorMsg.str());
+   }
+
+   std::string funcAddrStr = TString::Format("0x%zx", reinterpret_cast<std::size_t>(gradFunc)).Data();
+   std::string wrapperName = "roo_functor_" + funcAddrStr;
+
+   static std::unordered_set<std::string> wrapperNames;
+
+   if (wrapperNames.find(wrapperName) == wrapperNames.end()) {
+
+      wrapperNames.insert(wrapperName);
+
+      std::string pullbackName = wrapperName + "_pullback";
+      std::string nStr = std::to_string(std::size(variables));
+
+      std::string type = is1D ? "::ROOT::Math::IGradientFunctionOneDim" : "::ROOT::Math::IGradientFunctionMultiDim";
+
+      std::string funcAddrCasted = "reinterpret_cast<" + type + " const *>(" + funcAddrStr + ")";
+
+      std::string code;
+
+      code += "double " + wrapperName +
+              "(double const *x) {\n"
+              "   return " +
+              funcAddrCasted +
+              "->operator()(x);\n"
+              "}\n\n"
+              "namespace clad::custom_derivatives {\n\n"
+              "void " +
+              pullbackName +
+              "(double const* x, double d_y, double *d_x) {\n"
+              "   double output[" +
+              nStr +
+              "]{};\n"
+              "   " +
+              funcAddrCasted +
+              "->Gradient(x, output);\n"
+              "   for (int i = 0; i < " +
+              nStr +
+              "; ++i) {\n"
+              "      d_x[i] += output[i] * d_y;\n"
+              "   }\n"
+              "}\n"
+              "} // namespace clad::custom_derivatives\n";
+
+      gInterpreter->Declare(code.c_str());
+   }
+
+   ctx.addResult(&arg, ctx.buildCall(wrapperName, variables));
+}
+
+void codegenImpl(RooFunctor1DBinding &arg, CodegenContext &ctx)
+{
+   functorCodegenImpl(arg, arg.variable(), ctx);
+}
+
+void codegenImpl(RooFunctor1DPdfBinding &arg, CodegenContext &ctx)
+{
+   functorCodegenImpl(arg, arg.variable(), ctx);
+}
+
+void codegenImpl(RooFunctorBinding &arg, CodegenContext &ctx)
+{
+   functorCodegenImpl(arg, arg.variables(), ctx);
+}
+
+void codegenImpl(RooFunctorPdfBinding &arg, CodegenContext &ctx)
+{
+   functorCodegenImpl(arg, arg.variables(), ctx);
 }
 
 void codegenImpl(RooGamma &arg, CodegenContext &ctx)
@@ -328,7 +547,10 @@ void codegenImpl(RooFormulaVar &arg, CodegenContext &ctx)
    arg.getVal(); // to trigger the creation of the TFormula
    std::string funcName = arg.getUniqueFuncName();
    ctx.collectFunction(funcName);
-   ctx.addResult(&arg, ctx.buildCall(funcName, arg.dependents()));
+   // We have to force the array type to be "double" because that's what the
+   // declared function wrapped by the TFormula expects.
+   auto inputVar = ctx.buildArg(arg.dependents(), /*arrayType=*/"double");
+   ctx.addResult(&arg, funcName + "(" + inputVar + ")");
 }
 
 void codegenImpl(RooEffProd &arg, CodegenContext &ctx)
@@ -371,7 +593,10 @@ void codegenImpl(RooGenericPdf &arg, CodegenContext &ctx)
    arg.getVal(); // to trigger the creation of the TFormula
    std::string funcName = arg.getUniqueFuncName();
    ctx.collectFunction(funcName);
-   ctx.addResult(&arg, ctx.buildCall(funcName, arg.dependents()));
+   // We have to force the array type to be "double" because that's what the
+   // declared function wrapped by the TFormula expects.
+   auto inputVar = ctx.buildArg(arg.dependents(), /*arrayType=*/"double");
+   ctx.addResult(&arg, funcName + "(" + inputVar + ")");
 }
 
 void codegenImpl(RooHistFunc &arg, CodegenContext &ctx)
@@ -393,13 +618,69 @@ void codegenImpl(RooLandau &arg, CodegenContext &ctx)
 
 void codegenImpl(RooLognormal &arg, CodegenContext &ctx)
 {
-   std::string funcName = arg.useStandardParametrization() ? "logNormalEvaluateStandard" : "logNormal";
+   std::string funcName = arg.useStandardParametrization() ? "logNormalStandard" : "logNormal";
    ctx.addResult(&arg, ctx.buildCall(mathFunc(funcName), arg.getX(), arg.getShapeK(), arg.getMedian()));
 }
 
+namespace {
+
+void codegenChi2(RooFit::Detail::RooNLLVarNew &arg, CodegenContext &ctx)
+{
+   using FuncMode = RooFit::Detail::RooNLLVarNew::FuncMode;
+
+   std::string resName = RooFit::Detail::makeValidVarName(arg.GetName()) + "Result";
+   ctx.addResult(&arg, resName);
+   ctx.addToGlobalScope("double " + resName + " = 0.0;\n");
+
+   // DataError::None means "no errors": every bin contributes zero.
+   if (arg.chi2ErrorType() == RooDataHist::None) {
+      return;
+   }
+
+   // Compute the per-bin normalization factor (constant with respect to the
+   // loop).
+   std::string normFactor;
+   if (arg.funcMode() == FuncMode::Function) {
+      normFactor = "1.0";
+   } else if (arg.funcMode() == FuncMode::ExtendedPdf) {
+      normFactor = ctx.getResult(*arg.expectedEvents());
+   } else { // Pdf
+      std::string weightSumName = RooFit::Detail::makeValidVarName(arg.GetName()) + "WeightSum";
+      ctx.addToGlobalScope("double " + weightSumName + " = 0.0;\n");
+      {
+         auto scope = ctx.beginLoop(&arg);
+         ctx.addToCodeBody(weightSumName + " += " + ctx.getResult(arg.weightVar()) + ";\n");
+      }
+      normFactor = weightSumName;
+   }
+
+   auto scope = ctx.beginLoop(&arg);
+   const std::string mu =
+      "(" + ctx.getResult(arg.func()) + " * " + ctx.getResult(*arg.binVolumes()) + " * " + normFactor + ")";
+
+   std::string term;
+   switch (arg.chi2ErrorType()) {
+   case RooDataHist::Expected: term = ctx.buildCall(mathFunc("chi2Expected"), mu, arg.weightVar()); break;
+   case RooDataHist::SumW2:
+      term = ctx.buildCall(mathFunc("chi2Symmetric"), mu, arg.weightVar(), arg.weightSquaredVar());
+      break;
+   case RooDataHist::Poisson:
+      term = ctx.buildCall(mathFunc("chi2Asymmetric"), mu, arg.weightVar(), *arg.weightErrLo(), *arg.weightErrHi());
+      break;
+   default: break;
+   }
+   ctx.addToCodeBody(&arg, resName + " += " + term + ";");
+}
+
+} // namespace
+
 void codegenImpl(RooFit::Detail::RooNLLVarNew &arg, CodegenContext &ctx)
 {
-   if (arg.binnedL() && !arg.pdf().getAttribute("BinnedLikelihoodActiveYields")) {
+   if (arg.statistic() == RooFit::Detail::RooNLLVarNew::Statistic::Chi2) {
+      return codegenChi2(arg, ctx);
+   }
+
+   if (arg.binnedL() && !arg.func().getAttribute("BinnedLikelihoodActiveYields")) {
       std::stringstream errorMsg;
       errorMsg << "codegen: binned likelihood optimization is only supported when raw pdf "
                   "values can be interpreted as yields."
@@ -430,7 +711,10 @@ void codegenImpl(RooFit::Detail::RooNLLVarNew &arg, CodegenContext &ctx)
    // brackets of the loop is written at the end of the scopes lifetime.
    {
       auto scope = ctx.beginLoop(&arg);
-      std::string term = ctx.buildCall(mathFunc("nll"), arg.pdf(), arg.weightVar(), arg.binnedL(), 0);
+      // The unbinned likelihood takes the logarithm of the pdf directly, so
+      // that e.g. products of many factors don't underflow.
+      std::string term = arg.binnedL() ? ctx.buildCall(mathFunc("nll"), arg.func(), arg.weightVar(), 0)
+                                       : "-(" + ctx.getResult(arg.weightVar()) + ") * " + ctx.getLogResult(arg.func());
       ctx.addToCodeBody(&arg, resName + " += " + term + ";");
    }
    if (arg.expectedEvents()) {
@@ -445,20 +729,57 @@ void codegenImpl(RooFit::Detail::RooNormalizedPdf &arg, CodegenContext &ctx)
    ctx.addResult(&arg, ctx.getResult(arg.pdf()) + "/" + ctx.getResult(arg.normIntegral()));
 }
 
+std::string codegenLogImpl(RooAbsArg &arg, CodegenContext &ctx)
+{
+   return "std::log(" + ctx.getResult(arg) + ")";
+}
+
+std::string codegenLogImpl(RooFit::Detail::RooFixedProdPdf &arg, CodegenContext &ctx)
+{
+   if (arg.isRearranged()) {
+      return codegenLogImpl(static_cast<RooAbsArg &>(arg), ctx);
+   }
+   return sumOfLogs(arg, *arg.partList(), ctx);
+}
+
+std::string codegenLogImpl(RooFit::Detail::RooNormalizedPdf &arg, CodegenContext &ctx)
+{
+   return ctx.getLogResult(arg.pdf()) + " - " + ctx.getLogResult(arg.normIntegral());
+}
+
+std::string codegenLogImpl(RooGaussian &arg, CodegenContext &ctx)
+{
+   return ctx.buildCall(mathFunc("logGaussian"), arg.getX(), arg.getMean(), arg.getSigma());
+}
+
+// Support for the deprecated RooParamHistFunc, to be removed in ROOT 6.46
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 void codegenImpl(RooParamHistFunc &arg, CodegenContext &ctx)
 {
    std::string const &idx = arg.dataHist().calculateTreeIndexForCodeSquash(ctx, arg.xList());
    std::string arrName = ctx.buildArg(arg.paramList());
-   std::string result = arrName + "[" + idx + "]";
+   std::stringstream result;
+   result << arrName << "[" << idx << "]";
    if (arg.relParam()) {
       // get weight[idx] * binv[idx]. Here we get the bin volume for the first element as we assume the distribution to
       // be binned uniformly.
       double binV = arg.dataHist().binVolume(0);
       std::string weightArr = arg.dataHist().declWeightArrayForCodeSquash(ctx, false);
-      result += " * *(" + weightArr + " + " + idx + ") * " + std::to_string(binV);
+      result << " * *(" << weightArr << " + " << idx + ") * " << doubleToString(binV);
    }
-   ctx.addResult(&arg, result);
+   ctx.addResult(&arg, result.str());
 }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
 
 void codegenImpl(RooPoisson &arg, CodegenContext &ctx)
 {
@@ -569,6 +890,7 @@ void codegenImpl(RooRealIntegral &arg, CodegenContext &ctx)
       << "   const int n = 1000; // number of sampling points\n"
       << "   double d = " << intVar.getMax(arg.intRange()) << " - " << intVar.getMin(arg.intRange()) << ";\n"
       << "   double eps = d / n;\n"
+      << "   #pragma clad checkpoint loop\n"
       << "   for (int i = 0; i < n; ++i) {\n"
       << "      " << obsName << "[0] = " << intVar.getMin(arg.intRange()) << " + eps * i;\n"
       << "      double tmpA = " << funcName << "(params, " << obsName << ", xlArr);\n"
@@ -585,12 +907,12 @@ void codegenImpl(RooRealIntegral &arg, CodegenContext &ctx)
 
 void codegenImpl(RooRealSumFunc &arg, CodegenContext &ctx)
 {
-   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg, arg.funcList(), arg.coefList(), false));
+   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg.funcList(), arg.coefList(), false));
 }
 
 void codegenImpl(RooRealSumPdf &arg, CodegenContext &ctx)
 {
-   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg, arg.funcList(), arg.coefList(), false));
+   ctx.addResult(&arg, realSumPdfTranslateImpl(ctx, arg.funcList(), arg.coefList(), false));
 }
 
 void codegenImpl(RooRealVar &arg, CodegenContext &ctx)
@@ -598,15 +920,7 @@ void codegenImpl(RooRealVar &arg, CodegenContext &ctx)
    if (!arg.isConstant()) {
       ctx.addResult(&arg, arg.GetName());
    }
-   // Just return a formatted version of the const value.
-   // Formats to the maximum precision.
-   constexpr auto max_precision{std::numeric_limits<double>::digits10 + 1};
-   std::stringstream ss;
-   ss.precision(max_precision);
-   // Just use toString to make sure we do not output 'inf'.
-   // This is really ugly for large numbers...
-   ss << std::fixed << RooNumber::toString(arg.getVal());
-   ctx.addResult(&arg, ss.str());
+   ctx.addResult(&arg, doubleToString(arg.getVal()));
 }
 
 void codegenImpl(RooRecursiveFraction &arg, CodegenContext &ctx)
@@ -643,6 +957,11 @@ void codegenImpl(RooStats::HistFactory::FlexibleInterpVar &arg, CodegenContext &
 void codegenImpl(RooUniform &arg, CodegenContext &ctx)
 {
    ctx.addResult(&arg, "1.0");
+}
+
+void codegenImpl(RooWrapperPdf &arg, CodegenContext &ctx)
+{
+   ctx.addResult(&arg, ctx.getResult(arg.function()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -755,7 +1074,7 @@ std::string rooHistIntegralTranslateImpl(int code, RooAbsArg const &arg, RooData
                                     << std::endl;
       return "";
    }
-   return std::to_string(dataHist.sum(histFuncMode));
+   return doubleToString(dataHist.sum(histFuncMode));
 }
 
 } // namespace
@@ -796,7 +1115,22 @@ std::string codegenIntegralImpl(RooMultiVarGaussian &arg, int code, const char *
       throw std::runtime_error(errorMsg.str().c_str());
    }
 
-   return std::to_string(arg.analyticalIntegral(code, rangeName));
+   return doubleToString(arg.analyticalIntegral(code, rangeName));
+}
+
+void codegenImpl(RooONNXFunc &arg, CodegenContext &ctx)
+{
+   std::stringstream ss;
+   ss << arg.outerWrapperName() << "(";
+   for (std::size_t i = 0; i < arg.nInputTensors(); ++i) {
+      ss << ctx.buildArg(arg.inputTensorList(i)) << std::endl;
+      if (i != arg.nInputTensors() - 1) {
+         ss << ", ";
+      }
+   }
+   ss << ")";
+
+   ctx.addResult(&arg, ss.str());
 }
 
 std::string codegenIntegralImpl(RooPoisson &arg, int code, const char *rangeName, CodegenContext &ctx)
@@ -841,15 +1175,14 @@ std::string codegenIntegralImpl(RooPolynomial &arg, int, const char *rangeName, 
 std::string codegenIntegralImpl(RooRealSumPdf &arg, int code, const char *rangeName, CodegenContext &ctx)
 {
    // Re-use translate, since integration is linear.
-   return realSumPdfTranslateImpl(ctx, arg, arg.funcIntListFromCache(code, rangeName), arg.coefList(), false);
+   return realSumPdfTranslateImpl(ctx, arg.funcIntListFromCache(code, rangeName), arg.coefList(), false);
 }
 
 std::string codegenIntegralImpl(RooUniform &arg, int code, const char *rangeName, CodegenContext &)
 {
    // The integral of a uniform distribution is static, so we can just hardcode
    // the result in a string.
-   return std::to_string(arg.analyticalIntegral(code, rangeName));
+   return doubleToString(arg.analyticalIntegral(code, rangeName));
 }
 
-} // namespace Experimental
-} // namespace RooFit
+} // namespace RooFit::Experimental

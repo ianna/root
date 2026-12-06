@@ -94,7 +94,7 @@ sap.ui.define([
 
             model.setProperty('/canResize', !cp.embed_canvas && cp.online_canvas);
 
-            let ws = cp._websocket || cp._window_handle;
+            let ws = cp.getWebsocket() || cp._window_handle;
             if (!cp.embed_canvas && ws?.addReloadKeyHandler)
                ws.addReloadKeyHandler();
          }
@@ -159,7 +159,7 @@ sap.ui.define([
       getCanvasPainter(also_without_websocket) {
          let p = this.getView().byId('MainPanel')?.getController().getPainter();
 
-         return (p && (p._websocket || also_without_websocket)) ? p : null;
+         return (p && (p.getWebsocket() || also_without_websocket)) ? p : null;
       },
 
       setFixedCanvasSize(cw, ch, fixed) {
@@ -206,13 +206,11 @@ sap.ui.define([
          this.methodDialog.destroy();
 
          if (painter && method && args) {
-
-            if (painter.executeMenuCommand(method, args)) return;
+            if (painter.executeMenuCommand(method, args))
+               return;
             let exec = method.fExec;
-            if (args) exec = exec.substr(0,exec.length-1) + args + ')';
+            exec = exec.substr(0,exec.length-1) + args + ')';
             // invoked only when user press Ok button
-            console.log(`execute method for object ${menu_obj_id} exec ${exec}`);
-
             let canvp = this.getCanvasPainter(),
                 p = menu_obj_id.indexOf('#');
 
@@ -288,18 +286,19 @@ sap.ui.define([
                p.sendWebsocket('INTERRUPT');
                break;
             case 'Reload':
-               if (typeof p._websocket?.askReload == 'function')
-                  p._websocket.askReload();
+               if (typeof p.getWebsocket()?.askReload == 'function')
+                  p.getWebsocket().askReload();
                break;
             case 'Quit ROOT':
                p.sendWebsocket('QUIT');
                break;
             case canname + '.png':
             case canname + '.jpeg':
+            case canname + '.html':
             case canname + '.svg':
             case canname + '.webp':
             case canname + '.pdf':
-                  p.saveCanvasAsFile(name);
+               p.saveCanvasAsFile(name);
                break;
             case canname + '.root':
             case canname + '.C':
@@ -307,21 +306,23 @@ sap.ui.define([
                break;
             case 'Save as ...': {
                let filters = ['Png files (*.png)', 'Jpeg files (*.jpeg)', 'SVG files (*.svg)', 'PDF files (*.pdf)', 'WEBP files (*.webp)', 'ROOT files (*.root)' ];
-               if (!p?.v7canvas)
+               if (!p?.v7canvas) {
+                  filters.push('HTML files (*.html)');
                   filters.push('C++ (*.cxx *.cpp *.c)');
+               }
 
                FileDialogController.SaveAs({
-                  websocket: p._websocket,
+                  websocket: p.getWebsocket(),
                   filename: canname + '.png',
                   title: 'Select file name to save canvas',
                   filter: 'Png files',
                   filters,
                   // working_path: '/Home',
                   onOk: fname => {
-                     if (fname.endsWith('.png') || fname.endsWith('.jpeg') || fname.endsWith('.svg') || fname.endsWith('.pdf') || fname.endsWith('.webp'))
-                         p.saveCanvasAsFile(fname);
+                     if (fname.endsWith('.png') || fname.endsWith('.jpeg') || fname.endsWith('.html') || fname.endsWith('.svg') || fname.endsWith('.pdf') || fname.endsWith('.webp'))
+                        p.saveCanvasAsFile(fname);
                      else
-                         p.sendSaveCommand(fname);
+                        p.sendSaveCommand(fname);
                   },
                   onCancel: () => {},
                   onFailure: () => {}
@@ -647,7 +648,7 @@ sap.ui.define([
                      this.oDivideDialog.close();
                      let cp = this.getCanvasPainter();
                      if (arg && cp)
-                        cp.sendWebsocket('DIVIDE:' + JSON.stringify([(cp.findActivePad() || cp).snapid, arg]));
+                        cp.sendWebsocket('DIVIDE:' + JSON.stringify([(cp.findActivePad() || cp).getSnapId(), arg]));
                   }
                }),
                endButton: new Button({
@@ -675,10 +676,10 @@ sap.ui.define([
                this.onDivideDialog();
                break;
             case 'Clear pad':
-               cp.sendWebsocket('CLEAR:' + (cp.findActivePad() || cp).snapid);
+               cp.sendWebsocket('CLEAR:' + (cp.findActivePad() || cp).getSnapId());
                break;
             case 'Clear canvas':
-               cp.sendWebsocket('CLEAR:' + cp.snapid);
+               cp.sendWebsocket('CLEAR:' + cp.getSnapId());
                break;
             default:
                let sz = name.split('x');

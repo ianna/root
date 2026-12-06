@@ -35,6 +35,7 @@
 #include "TArrayL64.h"
 #include "TArrayF.h"
 #include "TArrayD.h"
+#include "TDirectory.h"
 #include "Foption.h"
 
 #include "TVectorFfwd.h"
@@ -42,8 +43,14 @@
 
 #include "TFitResultPtr.h"
 
+#include <algorithm>
 #include <cfloat>
+#include <limits>
 #include <string>
+#include <stdexcept>
+#include <type_traits>
+#include <array>
+#include <numeric>
 
 class TF1;
 class TH1D;
@@ -54,7 +61,67 @@ class TCollection;
 class TVirtualFFT;
 class TVirtualHistPainter;
 class TRandom;
+class TProfile;
+class TProfile2D;
+class TProfile3D;
 
+namespace ROOT::Internal {
+/**
+ * \brief Creates a sliced copy of the given histogram.
+ *
+ * \tparam T The type of the histogram.
+ * \param histo The histogram to slice.
+ * \param args A vector of integers specifying the low and upper edges of the slice for each dimension.
+ *
+ * \return A new histogram object that is a sliced version of the input histogram.
+ */
+template <typename T>
+T Slice(const T &histo, std::vector<Int_t> &args)
+{
+   static_assert(std::is_pointer_v<decltype(histo.fArray)>,
+                 "The type of the histogram to slice must expose the internal array data.");
+
+   TDirectory::TContext _{nullptr};
+   T slicedHisto = histo;
+
+   using ValueType = std::remove_pointer_t<decltype(slicedHisto.fArray)>;
+   slicedHisto.template SliceHistoInPlace<ValueType>(args, slicedHisto.fArray);
+
+   // Profiles also hold the sum of weights and the sum of squares of weights of each bin
+   if constexpr (std::is_same_v<T, TProfile> || std::is_same_v<T, TProfile2D> || std::is_same_v<T, TProfile3D>) {
+      auto sliceProfileArray = [&](const TArrayD &original, TArrayD &sliced) {
+         std::vector<Double_t> values(slicedHisto.fNcells);
+         histo.SliceArray(args, original.fArray, values.data());
+         sliced.Set(slicedHisto.fNcells, values.data());
+      };
+      sliceProfileArray(histo.fBinEntries, slicedHisto.fBinEntries);
+      if (histo.fBinSumw2.fN)
+         sliceProfileArray(histo.fBinSumw2, slicedHisto.fBinSumw2);
+      slicedHisto.ResetStats();
+   }
+   return slicedHisto;
+}
+
+/**
+ * \brief Sets the content of a slice in a histogram.
+ *
+ * \tparam T The type of the histogram.
+ * \param histo The histogram to set the slice content for.
+ * \param input A vector of values to assign to the bins in the specified slice. All input types are converted
+ *              to Double_t as that's the type `SetBinContent` eventually uses.
+ * \param sliceEdges A vector of pairs specifying the low and upper edges of the slice for each dimension.
+ */
+template <typename T>
+void SetSliceContent(T &histo, const std::vector<Double_t> &input,
+                     const std::vector<std::pair<Int_t, Int_t>> &sliceEdges)
+{
+   static_assert(std::is_pointer_v<decltype(histo.fArray)>,
+                 "The type of the histogram to slice must expose the internal array data.");
+
+   using ValueType = std::remove_pointer_t<decltype(histo.fArray)>;
+   histo.template SetSliceContent<ValueType>(input, sliceEdges, histo.fArray);
+}
+} // namespace ROOT::Internal
 
 class TH1 : public TNamed, public TAttLine, public TAttFill, public TAttMarker {
 
@@ -137,6 +204,196 @@ private:
    TH1(const TH1&) = delete;
    TH1& operator=(const TH1&) = delete;
 
+   /**
+    * \brief Adds the content of each bin of `src` to the corresponding bin of the slice in `dst`.
+    *
+    * Bins outside the slice on an axis fall into the underflow or overflow bin of that axis.
+    *
+    * \tparam ValueType The type of the arrays.
+    * \param args The low and upper edges of the slice for each dimension, within the bins of each axis.
+    * \param src An array with the bin layout of this histogram.
+    * \param dst A zero-initialized array with the bin layout of the slice.
+    */
+   template <typename ValueType>
+   void SliceArray(const std::vector<Int_t> &args, const ValueType *src, ValueType *dst) const
+   {
+      const auto ndim = args.size() / 2;
+      // Bin of the slice corresponding to the given bin of axis d
+      auto sliceBin = [&args](size_t d, Int_t bin) {
+         const auto start = args[2 * d], end = args[2 * d + 1];
+         return bin < start ? 0 : bin >= end ? end - start + 1 : bin - start + 1;
+      };
+      const Int_t nx = fXaxis.GetNbins() + 2;
+      const Int_t ny = ndim > 1 ? fYaxis.GetNbins() + 2 : 1;
+      const Int_t nz = ndim > 2 ? fZaxis.GetNbins() + 2 : 1;
+      const Int_t sliceNx = args[1] - args[0] + 2;
+      const Int_t sliceNy = ndim > 1 ? args[3] - args[2] + 2 : 1;
+      for (Int_t z = 0; z < nz; ++z) {
+         for (Int_t y = 0; y < ny; ++y) {
+            for (Int_t x = 0; x < nx; ++x) {
+               const Int_t sliceX = sliceBin(0, x);
+               const Int_t sliceY = ndim > 1 ? sliceBin(1, y) : 0;
+               const Int_t sliceZ = ndim > 2 ? sliceBin(2, z) : 0;
+               dst[sliceX + sliceNx * (sliceY + sliceNy * sliceZ)] += src[x + nx * (y + ny * z)];
+            }
+         }
+      }
+   }
+
+   /**
+    * \brief Slices a histogram in place based on the specified bin ranges for each dimension.
+    *
+    * This function modifies the histogram by extracting a sub-region defined by the provided
+    * bin ranges for each dimension. The resulting histogram will have updated bin counts,
+    * edges, and contents. Bin contents outside the range of an axis fall into the flow bins of that axis.
+    * The histogram's internal data array is freed and reallocated by this function.
+    * This function is used by the python implementation of the Unified Histogram Interface (UHI)
+    * for slicing.
+    *
+    * \tparam ValueType The type of the histogram's data.
+    * \param args A vector of integers specifying the low and upper edges of the slice for each dimension.
+    * \param dataArray A pointer to the histogram's data array.
+    */
+   template <typename ValueType>
+   void SliceHistoInPlace(std::vector<Int_t> &args, ValueType *&dataArray)
+   {
+      constexpr Int_t kMaxDim = 3;
+      Int_t ndim = args.size() / 2;
+      if (ndim != fDimension) {
+         throw std::invalid_argument(
+            Form("Number of dimensions in slice (%d) does not match histogram dimension (%d).", ndim, fDimension));
+      }
+
+      // Compute new bin counts and edges
+      std::array<Int_t, kMaxDim> nBins{};
+      std::array<std::vector<Double_t>, kMaxDim> edges;
+      for (decltype(ndim) d = 0; d < ndim; ++d) {
+         const auto &axis = (d == 0 ? fXaxis : d == 1 ? fYaxis : fZaxis);
+         auto start = std::max(1, args[d * 2]);
+         auto end = std::min(axis.GetNbins() + 1, args[d * 2 + 1]);
+         nBins[d] = end - start;
+         args[2 * d] = start;
+         args[2 * d + 1] = end;
+         // Compute new edges
+         for (int b = start; b <= end; ++b)
+            edges[d].push_back(axis.GetBinLowEdge(b));
+         edges[d].push_back(axis.GetBinUpEdge(end));
+      }
+
+      // Compute layout sizes for slice
+      size_t rowSz = nBins[0] + 2;
+      size_t planeSz = rowSz * (ndim > 1 ? nBins[1] + 2 : 1);
+      size_t newSize = planeSz * (ndim > 2 ? nBins[2] + 2 : 1);
+
+      // Allocate the new array
+      auto *newArr = new ValueType[newSize]();
+
+      // Move the bin contents to the slice
+      SliceArray(args, dataArray, newArr);
+
+      // The sum of squares of weights has the same layout as the bin contents
+      if (fSumw2.fN) {
+         std::vector<Double_t> newSumw2(newSize);
+         SliceArray(args, fSumw2.fArray, newSumw2.data());
+         fSumw2.Set(newSize, newSumw2.data());
+      }
+
+      // Assign the new array
+      delete[] dataArray;
+      dataArray = newArr;
+
+      // Reconfigure Axes
+      switch (ndim) {
+      case 1: this->SetBins(nBins[0], edges[0].data()); break;
+      case 2: this->SetBins(nBins[0], edges[0].data(), nBins[1], edges[1].data()); break;
+      case 3: this->SetBins(nBins[0], edges[0].data(), nBins[1], edges[1].data(), nBins[2], edges[2].data()); break;
+      }
+
+      // Update the statistics
+      ResetStats();
+   }
+
+   template <typename T>
+   friend T ROOT::Internal::Slice(const T &histo, std::vector<Int_t> &args);
+
+   /**
+    * \brief Sets the content of a slice of bins in a histogram.
+    *
+    * This function allows setting the content of a slice of bins in a histogram
+    * by specifying the edges of the slice and the corresponding values to assign.
+    *
+    * \tparam ValueType The type of the histogram's data.
+    * \param values A vector of values to assign to the bins in the specified slice.
+    * \param sliceEdges A vector of pairs specifying the low and upper edges of the slice for each dimension.
+    * \param dataArray A pointer to the histogram's data array.
+    */
+   template <typename ValueType>
+   void SetSliceContent(const std::vector<Double_t> &values, const std::vector<std::pair<Int_t, Int_t>> &sliceEdges,
+                        ValueType *dataArray)
+   {
+      const Int_t ndim = sliceEdges.size();
+      if (ndim != fDimension) {
+         throw std::invalid_argument(Form(
+            "Number of edges in the specified slice (%d) does not match histogram dimension (%d).", ndim, fDimension));
+      }
+
+      // Get the indices to set
+      auto getSliceIndices = [](const std::vector<std::pair<Int_t, Int_t>> &edges) -> std::vector<std::vector<Int_t>> {
+         const auto dim = edges.size();
+         if (dim == 0) {
+            return {};
+         }
+
+         std::vector<std::vector<Int_t>> slices(dim);
+         for (size_t d = 0; d < dim; ++d) {
+            for (auto val = edges[d].first; val < edges[d].second; ++val) {
+               slices[d].push_back(val);
+            }
+         }
+
+         size_t totalCombinations = 1;
+         for (const auto &slice : slices) {
+            totalCombinations *= slice.size();
+         }
+
+         std::vector<std::vector<Int_t>> result(totalCombinations, std::vector<Int_t>(3, 0));
+         for (size_t d = 0; d < slices.size(); ++d) {
+            size_t repeat = 1;
+            for (size_t i = d + 1; i < slices.size(); ++i) {
+               repeat *= slices[i].size();
+            }
+
+            size_t index = 0;
+            for (size_t i = 0; i < totalCombinations; ++i) {
+               result[i][d] = slices[d][(index / repeat) % slices[d].size()];
+               ++index;
+            }
+         }
+
+         return result;
+      };
+
+      auto sliceIndices = getSliceIndices(sliceEdges);
+
+      if (values.size() != sliceIndices.size()) {
+         throw std::invalid_argument("Number of provided values does not match number of bins to set.");
+      }
+
+      for (size_t i = 0; i < sliceIndices.size(); ++i) {
+         auto globalBin = this->GetBin(sliceIndices[i][0], sliceIndices[i][1], sliceIndices[i][2]);
+
+         // Set the bin content
+         dataArray[globalBin] = values[i];
+      }
+
+      // Update the statistics
+      ResetStats();
+   }
+
+   template <typename T>
+   friend void ROOT::Internal::SetSliceContent(T &histo, const std::vector<Double_t> &input,
+                                               const std::vector<std::pair<Int_t, Int_t>> &sliceEdges);
+
 protected:
    TH1();
    TH1(const char *name,const char *title,Int_t nbinsx,Double_t xlow,Double_t xup);
@@ -216,7 +473,7 @@ public:
    virtual Double_t Chisquare(TF1 * f1, Option_t *option = "") const;
    static  Int_t    CheckConsistency(const TH1* h1, const TH1* h2);
    virtual void     ClearUnderflowAndOverflow();
-   virtual Double_t ComputeIntegral(Bool_t onlyPositive = false);
+   virtual Double_t ComputeIntegral(Bool_t onlyPositive = false, Option_t *option = "");
            TObject* Clone(const char *newname = "") const override;
            void     Copy(TObject &hnew) const override;
    virtual void     DirectoryAutoAdd(TDirectory *);
@@ -300,11 +557,11 @@ public:
    virtual Int_t    GetDimension() const { return fDimension; }
    virtual Double_t GetKurtosis(Int_t axis=1) const;
    virtual void     GetLowEdge(Double_t *edge) const;
-   virtual Double_t GetMaximum(Double_t maxval=FLT_MAX) const;
+   virtual Double_t GetMaximum(Double_t maxval = std::numeric_limits<float>::max()) const;
    virtual Int_t    GetMaximumBin() const;
    virtual Int_t    GetMaximumBin(Int_t &locmax, Int_t &locmay, Int_t &locmaz) const;
    virtual Double_t GetMaximumStored() const {return fMaximum;}
-   virtual Double_t GetMinimum(Double_t minval=-FLT_MAX) const;
+   virtual Double_t GetMinimum(Double_t minval = -std::numeric_limits<float>::max()) const;
    virtual Int_t    GetMinimumBin() const;
    virtual Int_t    GetMinimumBin(Int_t &locmix, Int_t &locmiy, Int_t &locmiz) const;
    virtual Double_t GetMinimumStored() const {return fMinimum;}
@@ -322,11 +579,11 @@ public:
    TVirtualHistPainter *GetPainter(Option_t *option="");
 
    virtual Int_t    GetQuantiles(Int_t n, Double_t *xp, const Double_t *p = nullptr);
-   virtual Double_t GetRandom(TRandom * rng = nullptr) const;
+   virtual Double_t GetRandom(TRandom *rng = nullptr, Option_t *option = "") const;
    virtual void     GetStats(Double_t *stats) const;
    virtual Double_t GetStdDev(Int_t axis=1) const;
    virtual Double_t GetStdDevError(Int_t axis=1) const;
-   Double_t         GetSumOfAllWeights(const bool includeOverflow) const;
+   Double_t         GetSumOfAllWeights(const bool includeOverflow, Double_t * sumWeightSquare = nullptr) const;
    /// Return the sum of weights across all bins excluding under/overflows.
    /// \see TH1::GetSumOfAllWeights()
    virtual Double_t GetSumOfWeights() const { return GetSumOfAllWeights(false); }
@@ -367,6 +624,7 @@ public:
    virtual Bool_t   Multiply(TF1 *f1, Double_t c1=1);
    virtual Bool_t   Multiply(const TH1 *h1);
    virtual Bool_t   Multiply(const TH1 *h1, const TH1 *h2, Double_t c1=1, Double_t c2=1, Option_t *option="");
+   virtual void     Normalize(Option_t *option=""); // *MENU*
            void     Paint(Option_t *option = "") override;
            void     Print(Option_t *option = "") const override;
    virtual void     PutStats(Double_t *stats);
@@ -399,13 +657,13 @@ public:
                             const Double_t *zBins);
    virtual void     SetBinsLength(Int_t = -1) { } //redefined in derived classes
    virtual void     SetBinErrorOption(EBinErrorOpt type) { fBinStatErrOpt = type; }
-   virtual void     SetBuffer(Int_t buffersize, Option_t *option="");
+   virtual void     SetBuffer(Int_t bufsize, Option_t *option="");
    virtual UInt_t   SetCanExtend(UInt_t extendBitMask);
    virtual void     SetContent(const Double_t *content);
    virtual void     SetContour(Int_t nlevels, const Double_t *levels = nullptr);
    virtual void     SetContourLevel(Int_t level, Double_t value);
    virtual void     SetColors(Color_t linecolor = -1, Color_t markercolor = -1, Color_t fillcolor = -1);
-   static  void     SetDefaultBufferSize(Int_t buffersize=1000);
+   static  void     SetDefaultBufferSize(Int_t bufsize=1000);
    static  void     SetDefaultSumw2(Bool_t sumw2=kTRUE);
    virtual void     SetDirectory(TDirectory *dir);
    virtual void     SetEntries(Double_t n) { fEntries = n; }
@@ -634,7 +892,7 @@ public:
 
 protected:
    Double_t RetrieveBinContent(Int_t bin) const override { return Double_t (fArray[bin]); }
-   void     UpdateBinContent(Int_t bin, Double_t content) override { fArray[bin] = Int_t (content); }
+   void     UpdateBinContent(Int_t bin, Double_t content) override { fArray[bin] = Long64_t (content); }
 };
 
 TH1L operator*(Double_t c1, const TH1L &h1);

@@ -18,7 +18,6 @@
 #include <ROOT/REveSecondarySelectable.hxx>
 
 #include <TAttMarker.h>
-#include <TAttBBox.h>
 
 #include <cassert>
 
@@ -32,12 +31,7 @@ namespace Experimental {
 // external TRef or a number of integer indices.
 ////////////////////////////////////////////////////////////////////////////////
 
-class REvePointSet : public REveElement,
-                     public REveProjectable,
-                     public TAttMarker,
-                     public TAttBBox,
-                     public REveSecondarySelectable
-{
+class REvePointSet : public REveElement, public REveProjectable, public TAttMarker, public REveSecondarySelectable {
    friend class REvePointSetArray;
 
 private:
@@ -47,7 +41,6 @@ protected:
    std::vector<REveVector> fPoints;
    int                     fCapacity{0};
    int                     fSize{0};
-   int                     fTexX{0}, fTexY{0};
 
 public:
    REvePointSet(const std::string& name="", const std::string& title="", Int_t n_points = 0);
@@ -79,7 +72,7 @@ public:
 
    TClass* ProjectedClass(const REveProjection *p) const override;
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
    void  BuildRenderData()override;
 
    void ComputeBBox() override;
@@ -104,7 +97,7 @@ protected:
    REvePointSet **fBins{nullptr};       //  Pointers to subjugated REvePointSet's.
    Int_t          fDefPointSetCapacity; //  Default capacity of subjugated REvePointSet's.
    Int_t          fNBins;               //  Number of subjugated REvePointSet's.
-   Int_t          fLastBin;             //! Index of the last filled REvePointSet.
+   Int_t          fLastBin;             ///<! Index of the last filled REvePointSet.
    Double_t       fMin, fCurMin;        //  Overall and current minimum value of the separating quantity.
    Double_t       fMax, fCurMax;        //  Overall and current maximum value of the separating quantity.
    Double_t       fBinWidth;            //  Separating quantity bin-width.

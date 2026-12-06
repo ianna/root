@@ -18,6 +18,7 @@
 #include "TBranchSTL.h"
 #include "TBranchObject.h"
 #include "TBranchProxyDirector.h"
+#include "TEmulatedCollectionProxy.h"
 #include "TClassEdit.h"
 #include "TEnum.h"
 #include "TFriendElement.h"
@@ -49,7 +50,6 @@
 */
 // clang-format on
 
-ClassImp(ROOT::Internal::TTreeReaderValueBase);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Construct a tree value reader and register it with the reader object.
@@ -64,6 +64,11 @@ ROOT::Internal::TTreeReaderValueBase::TTreeReaderValueBase(TTreeReader *reader /
      fDict(dict),
      fOpaqueRead(opaqueRead)
 {
+   auto * cl = dynamic_cast<TClass *>(dict);
+   using namespace ROOT::Internal::TEmulatedProxyHelpers;
+   if (cl && HasEmulatedProxy(cl)) {
+      PrintWriteStlWithoutProxyMsg("TTreeReaderValueBase", cl->GetName(), branchname);
+   }
    RegisterWithTreeReader();
 }
 
@@ -687,7 +692,13 @@ void ROOT::Internal::TTreeReaderValueBase::CreateProxy()
 
    fProxy = namedProxy->GetProxy();
    if (fProxy) {
-      fSetupStatus = kSetupMatch;
+      // If we have already reached the end of the tree, expose this information
+      // also through the value, in case the user is not checking via the
+      // TTreeReader but via the value instead.
+      if (fTreeReader->GetEntryStatus() == TTreeReader::EEntryStatus::kEntryBeyondEnd)
+         fSetupStatus = kSetupMatchButEntryBeyondEnd;
+      else
+         fSetupStatus = kSetupMatch;
    } else {
       fSetupStatus = kSetupMismatch;
    }

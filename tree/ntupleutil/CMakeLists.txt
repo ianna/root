@@ -9,19 +9,19 @@
 # @author Jakob Blomer CERN
 ############################################################################
 
-if(NOT root7)
-  return()
-endif()
-
-ROOT_STANDARD_LIBRARY_PACKAGE(ROOTNTupleUtil
-HEADERS
+set(NTUPLEUTIL_HEADERS
   ROOT/RNTupleImporter.hxx
   ROOT/RNTupleExporter.hxx
   ROOT/RNTupleInspector.hxx
+)
+
+ROOT_STANDARD_LIBRARY_PACKAGE(ROOTNTupleUtil
+HEADERS
+  ${NTUPLEUTIL_HEADERS}
 SOURCES
-  v7/src/RNTupleImporter.cxx
-  v7/src/RNTupleExporter.cxx
-  v7/src/RNTupleInspector.cxx
+  src/RNTupleImporter.cxx
+  src/RNTupleExporter.cxx
+  src/RNTupleInspector.cxx
 LINKDEF
   LinkDef.h
 DEPENDENCIES
@@ -30,8 +30,20 @@ DEPENDENCIES
   Hist
 )
 
+set(RELATIVE_INC_HEADERS ${NTUPLEUTIL_HEADERS})
+list(TRANSFORM RELATIVE_INC_HEADERS PREPEND inc/)
+target_sources(ROOTNTupleUtil
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/
+  FILES
+    ${RELATIVE_INC_HEADERS}
+    inc/LinkDef.h
+)
+
 if(MSVC)
   target_compile_definitions(ROOTNTupleUtil PRIVATE _USE_MATH_DEFINES)
 endif()
 
-ROOT_ADD_TEST_SUBDIRECTORY(v7/test)
+ROOT_ADD_TEST_SUBDIRECTORY(test)

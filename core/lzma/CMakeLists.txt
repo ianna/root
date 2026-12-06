@@ -8,14 +8,19 @@
 # CMakeLists.txt file for building ROOT core/lzma package
 ############################################################################
 
-target_sources(Core PRIVATE src/ZipLZMA.c)
-
-target_link_libraries(Core PRIVATE ${LIBLZMA_LIBRARIES})
-
-target_include_directories(Core
-  PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>
-    $<BUILD_INTERFACE:${LIBLZMA_INCLUDE_DIR}>
+target_sources(Core
+PRIVATE
+  src/ZipLZMA.c
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/
+  FILES
+    inc/ZipLZMA.h
 )
+
+target_link_libraries(Core PRIVATE LibLZMA::LibLZMA)
+
+target_include_directories(Core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>)
 
 ROOT_INSTALL_HEADERS()

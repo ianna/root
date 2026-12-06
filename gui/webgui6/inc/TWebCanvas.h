@@ -27,7 +27,7 @@
 
 class TPad;
 class TPadWebSnapshot;
-class TWebPS;
+class TWebPainting;
 class TObjLink;
 class TExec;
 class TWebCanvasTimer;
@@ -131,6 +131,7 @@ protected:
    void Unlock() override {}
    Bool_t IsLocked() override { return kFALSE; }
 
+   Bool_t IsUsesVirtualX() const override { return kFALSE; }
    Bool_t IsWeb() const override { return kTRUE; }
    Bool_t PerformUpdate(Bool_t async) override;
    TVirtualPadPainter *CreatePadPainter() override;
@@ -139,7 +140,7 @@ protected:
    void AddColorsPalette(TPadWebSnapshot &master);
    void AddCustomFonts(TPadWebSnapshot &master);
 
-   void CreateObjectSnapshot(TPadWebSnapshot &master, TPad *pad, TObject *obj, const char *opt, TWebPS *masterps = nullptr);
+   void CreateObjectSnapshot(TPadWebSnapshot &master, TPad *pad, TObject *obj, const char *opt, TWebPainting *masterps = nullptr);
    void CreatePadSnapshot(TPadWebSnapshot &paddata, TPad *pad, Long64_t version, PadPaintingReady_t func);
 
    void CheckPadModified(TPad *pad);
@@ -273,6 +274,8 @@ public:
    static bool ProduceImage(TPad *pad, const char *filename, Int_t width = 0, Int_t height = 0);
 
    static bool ProduceImages(std::vector<TPad *> pads, const char *filename, Int_t width = 0, Int_t height = 0);
+
+   static bool ProduceImagesP(std::vector<TPad *> *pads, const char *filename, Int_t width = 0, Int_t height = 0);
 
    static void BatchImageMode(UInt_t n = 100);
 

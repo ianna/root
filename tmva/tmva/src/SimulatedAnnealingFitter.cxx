@@ -43,7 +43,6 @@ Fitter using a Simulated Annealing Algorithm
 #include "Rtypes.h"
 #include "TString.h"
 
-ClassImp(TMVA::SimulatedAnnealingFitter);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// constructor
@@ -145,10 +144,6 @@ Double_t TMVA::SimulatedAnnealingFitter::Run( std::vector<Double_t>& pars )
                   fTemperatureScale, fAdaptiveSpeed, fTemperatureAdaptiveStep,
                   fUseDefaultScale, fUseDefaultTemperature );
 
-  if (fIPyMaxIter){
-     *fIPyMaxIter = fMaxCalls;
-     sa.SetIPythonInteractive(fExitFromTraining, fIPyCurrentIter);
-   }
    // minimise
    Double_t fcn = sa.Minimize( pars );
 

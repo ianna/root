@@ -18,9 +18,9 @@
 #include "TLine.h"
 #include "TColor.h"
 #include "TMath.h"
-#include "snprintf.h"
 
-ClassImp(TColorWheel);
+#include <cstdio>
+
 
 /** \class TColorWheel
 \ingroup gpad

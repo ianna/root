@@ -13,6 +13,8 @@
 
 #include "ROOT/TestSupport.hxx"
 
+#include "gtest/gtest.h"
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -56,24 +58,23 @@ static struct ForbidDiagnostics {
         return;
       }
 
-      // FIXME: RNTuple warns that it's in beta stage.
-      if (level == kWarning && strstr(msg, "Merging RNTuples is experimental") != nullptr) {
-         std::cerr << "Warning in " << location << " " << msg << std::endl;
-         return;
-      }
-
-      // FIXME: DOAS backend is exprimental.
-      if (level == kWarning
-          && strstr(msg, "The DAOS backend is experimental and still under development") != nullptr) {
-        std::cerr << "Warning in " << location << " " << msg << std::endl;
-        return;
-      }
-
       // FIXME: RooNaNPacker warns about not being implemented for big endian
       if (level == kWarning
 	  && strcmp(msg, "Fast recovery from undefined function values only implemented for little-endian machines. If necessary, request an extension of functionality on https://root.cern") == 0) {
         std::cerr << "Warning in " << location << " " << msg << std::endl;
         return;
+      }
+
+      if (level == kWarning && strcmp(location, "RIoUring") == 0 &&
+          strstr(msg, "io_uring is not available because:") != nullptr) {
+         std::cerr << "Warning in " << location << " " << msg << std::endl;
+         return;
+      }
+
+      if (level == kWarning && strcmp(location, "RRawFileUnix") == 0 &&
+          strcmp(msg, "io_uring setup failed, falling back to blocking I/O in ReadV") == 0) {
+         std::cerr << "Warning in " << location << " " << msg << std::endl;
+         return;
       }
 
       FAIL() << "Received unexpected diagnostic of severity "

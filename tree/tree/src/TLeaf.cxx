@@ -48,7 +48,6 @@ of elements
 
 #include <cctype>
 
-ClassImp(TLeaf);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -249,7 +248,9 @@ TString TLeaf::GetFullName() const
 TLeaf* TLeaf::GetLeafCounter(Int_t& countval) const
 {
    countval = 1;
-   const char* name = GetTitle();
+   auto slash = fTitle.First("/"); // for truncated types D32 F16
+   TString sname = (slash == TString::kNPOS) ? fTitle : TString(fTitle(0, slash));
+   const char *name = sname.Data();
    char* bleft = (char*) strchr(name, '[');
    if (!bleft) {
       return nullptr;
@@ -375,7 +376,9 @@ const TLeaf::Counts_t *TLeaf::GetLeafCountValues(Long64_t start, Long64_t len)
           (start+len) <= (Long64_t)(fLeafCountValues->fStartEntry + fLeafCountValues->fValues.size()))
       {
          auto &values(fLeafCountValues->fValues);
-         values.erase(values.begin(), values.begin() + start-fLeafCountValues->fStartEntry);
+         // Compute the scalar offset first: forming `values.begin() + start` directly applies the
+         // absolute entry number and would seek the iterator past end() whenever fStartEntry > 0.
+         values.erase(values.begin(), values.begin() + (start - fLeafCountValues->fStartEntry));
          return &values;
       }
    } else {

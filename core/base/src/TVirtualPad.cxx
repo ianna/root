@@ -89,7 +89,6 @@ TVirtualPad *&TVirtualPad::Pad()
       return *(TVirtualPad**)(*gThreadTsd)(&currentPad,ROOT::kPadThreadSlot);
 }
 
-ClassImp(TVirtualPad);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// VirtualPad default constructor
@@ -117,6 +116,15 @@ TVirtualPad::TVirtualPad(const char *, const char *, Double_t,
 
 TVirtualPad::~TVirtualPad()
 {
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Release interactive instance for specified object
+
+void TVirtualPad::FreeInteractive(TObject *obj)
+{
+   if (Interactive(obj))
+      Interactive();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -160,6 +168,28 @@ Bool_t TVirtualPad::PadInHighlightMode() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Paint N individual segments
+/// Provided arrays should have 2*n elements
+/// IMPORTANT! Provided arrays can be modified after function call!
+
+void TVirtualPad::PaintSegments(Int_t n, Double_t *x, Double_t *y, Option_t *)
+{
+   for (Int_t i = 0; i < 2*n; i += 2)
+      PaintLine(x[i], y[i], x[i+1], y[i+1]);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Paint N individual segments in NDC coordinates
+/// Provided arrays should have 2*n elements
+
+void TVirtualPad::PaintSegmentsNDC(Int_t n, Double_t *u, Double_t *v)
+{
+   for (Int_t i = 0; i < 2*n; i += 2)
+      PaintLineNDC(u[i], v[i], u[i+1], v[i+1]);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
 /// Does nothing, unless you implement your own picking.
 /// When complex object containing sub-objects (which can be picked)
 /// is painted in a pad, this "top-level" object is pushed into
@@ -201,3 +231,4 @@ TPickerStackGuard::~TPickerStackGuard()
 {
    gPad->PopTopLevelSelectable();
 }
+

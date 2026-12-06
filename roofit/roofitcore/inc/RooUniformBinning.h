@@ -23,7 +23,7 @@ class RooUniformBinning : public RooAbsBinning {
 public:
 
   RooUniformBinning(const char* name=nullptr) : RooAbsBinning{name} {}
-  RooUniformBinning(double xlo, double xhi, Int_t nBins, const char* name=nullptr) ;
+  RooUniformBinning(double xlo, double xhi, Int_t nBins=0, const char* name=nullptr) ;
   RooUniformBinning(const RooUniformBinning& other, const char* name=nullptr) ;
   RooAbsBinning* clone(const char* name=nullptr) const override { return new RooUniformBinning(*this,name?name:GetName()) ; }
 
@@ -36,10 +36,10 @@ public:
   double lowBound() const override { return _xlo ; }
   double highBound() const override { return _xhi ; }
 
-  double binCenter(Int_t bin) const override ;
+  double binCenter(Int_t i) const override;
   double binWidth(Int_t bin) const override ;
-  double binLow(Int_t bin) const override ;
-  double binHigh(Int_t bin) const override ;
+  double binLow(Int_t i) const override;
+  double binHigh(Int_t i) const override;
 
   double averageBinWidth() const override { return _binw ; }
   double* array() const override ;
@@ -48,10 +48,10 @@ public:
 
 protected:
    mutable std::vector<double> _array; ///<! do not persist
-   double _xlo;
-   double _xhi;
-   Int_t _nbins;
-   double _binw;
+   double _xlo = 0.0;
+   double _xhi = 0.0;
+   Int_t _nbins = 0;
+   double _binw = 0.0;
 
    ClassDefOverride(RooUniformBinning, 1) // Uniform binning specification
 };

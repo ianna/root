@@ -119,7 +119,6 @@ using std::vector;
 
 REGISTER_METHOD(DT)
 
-ClassImp(TMVA::MethodDT);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// the standard constructor for just an ordinar "decision trees"
@@ -395,7 +394,6 @@ void TMVA::MethodDT::Train( void )
    if (fPruneMethod != DecisionTree::kNoPruning) fTree->PruneTree();
 
    TMVA::DecisionTreeNode::SetIsTraining(false);
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

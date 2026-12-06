@@ -118,8 +118,8 @@ public:
       StoredFitResult(const std::shared_ptr<RooFitResult> &_fr);
 
    public:
-      std::shared_ptr<RooFitResult> fr; //!
-      ClassDef(StoredFitResult, 0)
+      std::shared_ptr<RooFitResult> fr; ///<!
+      ClassDefOverride(StoredFitResult, 0)
    };
 
    // can't use an enum class because pyROOT doesn't handle it

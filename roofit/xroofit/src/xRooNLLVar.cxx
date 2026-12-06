@@ -17,7 +17,7 @@ This xRooNLLVar object has several special methods, e.g. for fitting and toy dat
 
  */
 
-#include "RVersion.h"
+#include "ROOT/RVersion.hxx"
 
 #if ROOT_VERSION_CODE < ROOT_VERSION(6, 27, 00)
 #define protected public
@@ -98,6 +98,7 @@ This xRooNLLVar object has several special methods, e.g. for fitting and toy dat
 #include "TKey.h"
 #include "TRegexp.h"
 #include "TStopwatch.h"
+#include "TEnv.h"
 
 BEGIN_XROOFIT_NAMESPACE
 
@@ -161,8 +162,11 @@ xRooNLLVar::xRooNLLVar(const std::shared_ptr<RooAbsPdf> &pdf,
    : fPdf(pdf), fData(data.first), fGlobs(data.second)
 {
 
+#if ROOT_VERSION_CODE >= ROOT_VERSION(6, 37, 00)
+   RooMsgService::instance().getStream(RooFit::INFO).removeTopic(RooFit::NumericIntegration);
+#else
    RooMsgService::instance().getStream(RooFit::INFO).removeTopic(RooFit::NumIntegration);
-
+#endif
    fOpts = std::shared_ptr<RooLinkedList>(new RooLinkedList, [](RooLinkedList *l) {
       if (l)
          l->Delete();
@@ -185,30 +189,8 @@ xRooNLLVar::xRooNLLVar(const std::shared_ptr<RooAbsPdf> &pdf,
          if (!fGlobs || !fGlobs->equals(*gl)) {
             throw std::runtime_error("GlobalObservables mismatch");
          }
-      } else if (strcmp(opts.At(i)->GetName(), "Hesse") == 0) {
-         fitConfig()->SetParabErrors(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0)); // controls hesse
-      } else if (strcmp(opts.At(i)->GetName(), "Minos") == 0) {
-         fitConfig()->SetMinosErrors(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0)); // controls minos
-      } else if (strcmp(opts.At(i)->GetName(), "Strategy") == 0) {
-         fitConfig()->MinimizerOptions().SetStrategy(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0));
-      } else if (strcmp(opts.At(i)->GetName(), "StrategySequence") == 0) {
-         fitConfigOptions()->SetNamedValue("StrategySequence", dynamic_cast<RooCmdArg *>(opts.At(i))->getString(0));
-      } else if (strcmp(opts.At(i)->GetName(), "Tolerance") == 0) {
-         fitConfig()->MinimizerOptions().SetTolerance(dynamic_cast<RooCmdArg *>(opts.At(i))->getDouble(0));
-      } else if (strcmp(opts.At(i)->GetName(), "MaxCalls") == 0) {
-         fitConfig()->MinimizerOptions().SetMaxFunctionCalls(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0));
-      } else if (strcmp(opts.At(i)->GetName(), "MaxIterations") == 0) {
-         fitConfig()->MinimizerOptions().SetMaxIterations(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0));
-      } else if (strcmp(opts.At(i)->GetName(), "PrintLevel") == 0) {
-         fitConfig()->MinimizerOptions().SetPrintLevel(dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0));
       } else {
-         if (strcmp(opts.At(i)->GetName(), "Optimize") == 0) {
-            // this flag will trigger constOptimizeTestStatistic to be called on the nll in createNLL method
-            // we should ensure that the fitconfig setting is consistent with it ...
-            fitConfigOptions()->SetValue("OptimizeConst", dynamic_cast<RooCmdArg *>(opts.At(i))->getInt(0));
-         }
-         fOpts->Add(opts.At(i)->Clone(nullptr)); // nullptr needed because accessing Clone via TObject base class puts
-                                                 // "" instead, so doesnt copy names
+         SetOption(dynamic_cast<RooCmdArg &>(*opts.At(i)));
       }
    }
    if (fGlobs) {
@@ -355,7 +337,7 @@ void xRooNLLVar::Print(Option_t *)
       std::cout << "  MinimizerOptions: " << std::endl;
       fFitConfig->MinimizerOptions().Print();
    }
-   std::cout << "Last Rebuild Log Output: " << fFuncCreationLog << std::endl;
+   std::cout << "Last Rebuild Log Output: " << std::endl << fFuncCreationLog << std::endl;
 }
 
 void xRooNLLVar::reinitialize()
@@ -403,10 +385,19 @@ void xRooNLLVar::reinitialize()
          }
       }
       std::map<RooAbsPdf *, std::string> normRanges;
+      std::set<TObject *> removedOpts;
       if (auto range = dynamic_cast<RooCmdArg *>(fOpts->find("RangeWithName"))) {
          TString rangeName = range->getString(0);
          if (auto sr = dynamic_cast<RooCmdArg *>(fOpts->find("SplitRange"));
              sr && sr->getInt(0) && dynamic_cast<RooSimultaneous *>(fPdf.get())) {
+            if (auto special = fOpts->find("RangeOptimize")) {
+               removedOpts.insert(sr);
+               fOpts->Remove(sr);
+               removedOpts.insert(range);
+               fOpts->Remove(range);
+               removedOpts.insert(special);
+               fOpts->Remove(special);
+            }
             // doing split range ... need to loop over categories of simpdf and apply range to each
             auto simPdf = dynamic_cast<RooSimultaneous *>(fPdf.get());
             for (auto cat : simPdf->indexCat()) {
@@ -457,6 +448,8 @@ void xRooNLLVar::reinitialize()
          attribs = std::shared_ptr<RooAbsReal>::get()->attributes();
       this->reset(std::unique_ptr<RooAbsReal>{fPdf->createNLL(*fData, *fOpts)}.release());
       std::shared_ptr<RooAbsReal>::get()->SetName(TString::Format("nll_%s/%s", fPdf->GetName(), fData->GetName()));
+      for (auto o : removedOpts)
+         fOpts->Add(o);
       // RooFit only swaps in what it calls parameters, this misses out the RooConstVars which we treat as pars as well
       // so swap those in ... question: is recursiveRedirectServers usage in RooAbsOptTestStatic (and here) a memory
       // leak?? where do the replaced servers get deleted??
@@ -695,7 +688,8 @@ RooArgList xRooNLLVar::xRooFitResult::ranknp(const char *poi, bool up, bool pref
       auto vv = static_cast<RooRealVar *>(out.at(out.size() - 1));
       vv->setVal(v);
       vv->removeError();
-      vv->removeRange();
+      vv->removeMin();
+      vv->removeMax(); // vv->removeRange();
    }
    return out;
 }
@@ -715,6 +709,15 @@ xRooNLLVar::xRooFitResult xRooNLLVar::minimize(const std::shared_ptr<ROOT::Fit::
       if (fGlobs)
          std::unique_ptr<RooAbsCollection>(out->constPars().selectCommon(*fGlobs))->setAttribAll("global", true);
    }
+
+   if (fOpts->find("GoF")) {
+      // add pgof to the fit result
+      const_cast<RooArgList &>(out->constPars()).addClone(RooRealVar(".pgof", "GoF p-value", pgof()));
+      // and just main term
+      const_cast<RooArgList &>(out->constPars())
+         .addClone(RooRealVar(".mainterm_pgof", "MainTerm GoF p-value", mainTermPgof()));
+   }
+
    return xRooFitResult(std::make_shared<xRooNode>(out, fPdf), std::make_shared<xRooNLLVar>(*this));
 }
 
@@ -743,7 +746,7 @@ double xRooNLLVar::getEntryVal(size_t entry) const
    *std::unique_ptr<RooAbsCollection>(_pdf->getObservables(_data)) = *_data->get(entry);
    // if (auto s = dynamic_cast<RooSimultaneous*>(_pdf.get());s) return
    // -_data->weight()*s->getPdf(s->indexCat().getLabel())->getLogVal(_data->get());
-   return -_data->weight() * _pdf->getLogVal(_data->get());
+   return (_data->weight() == 0) ? 0 : (-_data->weight() * _pdf->getLogVal(_data->get()));
 }
 
 std::set<std::string> xRooNLLVar::binnedChannels() const
@@ -844,7 +847,8 @@ double xRooNLLVar::saturatedConstraintTermVal() const
       return 0;
 
    for (auto c : cTerm->list()) {
-      if (std::string(c->ClassName()) == "RooAbsPdf" || std::string(c->ClassName()).find("RooNormalizedPdf")!=std::string::npos) {
+      if (std::string(c->ClassName()) == "RooAbsPdf" ||
+          std::string(c->ClassName()).find("RooNormalizedPdf") != std::string::npos) {
          // in ROOT 6.32 the constraintTerm is full of RooNormalizedPdfs which aren't public
          // became public in 6.34, hence now also check for RooNormalizedPdf explicitly
          // in this case use the first server
@@ -1284,13 +1288,46 @@ std::shared_ptr<RooAbsReal> xRooNLLVar::func() const
    return *this;
 }
 
-void xRooNLLVar::AddOption(const RooCmdArg &opt)
+void xRooNLLVar::SetOption(const RooCmdArg &opt)
 {
-   fOpts->Add(opt.Clone(nullptr));
-   if (std::shared_ptr<RooAbsReal>::get()) {
-      reinitialize(); // do this way to keep name of nll if user set
+
+   if (strcmp(opt.GetName(), "Hesse") == 0) {
+      fitConfig()->SetParabErrors(opt.getInt(0)); // controls hesse
+   } else if (strcmp(opt.GetName(), "Minos") == 0) {
+      fitConfig()->SetMinosErrors(opt.getInt(0)); // controls minos
+   } else if (strcmp(opt.GetName(), "Strategy") == 0) {
+      fitConfig()->MinimizerOptions().SetStrategy(opt.getInt(0));
+   } else if (strcmp(opt.GetName(), "StrategySequence") == 0) {
+      fitConfigOptions()->SetNamedValue("StrategySequence", opt.getString(0));
+   } else if (strcmp(opt.GetName(), "Tolerance") == 0) {
+      fitConfig()->MinimizerOptions().SetTolerance(opt.getDouble(0));
+   } else if (strcmp(opt.GetName(), "MaxCalls") == 0) {
+      fitConfig()->MinimizerOptions().SetMaxFunctionCalls(opt.getInt(0));
+   } else if (strcmp(opt.GetName(), "MaxIterations") == 0) {
+      fitConfig()->MinimizerOptions().SetMaxIterations(opt.getInt(0));
+   } else if (strcmp(opt.GetName(), "PrintLevel") == 0) {
+      fitConfig()->MinimizerOptions().SetPrintLevel(opt.getInt(0));
    } else {
-      reset(); // will trigger reinitialize
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 41, 00)
+      if (strcmp(opt.GetName(), "Optimize") == 0) {
+         // this flag will trigger constOptimizeTestStatistic to be called on the nll in createNLL method
+         // we should ensure that the fitconfig setting is consistent with it ...
+         fitConfigOptions()->SetValue("OptimizeConst", opt.getInt(0));
+      }
+#endif
+      if (auto prevObject = fOpts->FindObject(opt.GetName()); prevObject) {
+         // replace previous option
+         fOpts->Replace(prevObject, opt.Clone(nullptr));
+         delete prevObject;
+      } else {
+         fOpts->Add(opt.Clone(nullptr)); // nullptr needed because accessing Clone via TObject base class puts
+                                         // "" instead, so doesnt copy names
+      }
+      if (std::shared_ptr<RooAbsReal>::get()) {
+         reinitialize(); // do this way to keep name of nll if user set
+      } else {
+         reset(); // will trigger reinitialize
+      }
    }
 }
 
@@ -1406,6 +1443,7 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::getVal(const char *what)
 {
    TString sWhat(what);
    sWhat.ToLower();
+   sWhat.ReplaceAll(" =", "=").ReplaceAll("= ", "="); // remove spaces around equals signs
    bool doTS = sWhat.Contains("ts");
    bool doCLs = sWhat.Contains("pcls");
    bool doNull = sWhat.Contains("pnull");
@@ -1423,34 +1461,48 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::getVal(const char *what)
 
    bool readOnly = sWhat.Contains("readonly");
 
-   if (!readOnly) {
-      if (toys) {
-         sigma_mu(); // means we will be able to evaluate the asymptotic values too
-      }
+   if (toys && !readOnly) {
+      sigma_mu(); // means we will be able to evaluate the asymptotic values too
       // only add toys if actually required
-      if (getVal(sWhat + " readonly").second != 0) {
-         if (sWhat.Contains("toys=")) {
-            // extract number of toys required ... format is "nullToys.altToysFraction" if altToysFraction=0 then use
-            // same for both, unless explicitly set (i.e. N.0) then means we want no alt toys
-            // e.g. if doing just pnull significance
-            TString toyNum = sWhat(sWhat.Index("toys=") + 5, sWhat.Length());
-            size_t nToys = toyNum.Atoi();
-            size_t nToysAlt = (toyNum.Atof() - nToys)*nToys;
-            if (nToysAlt == 0 && !toyNum.Contains('.'))
-               nToysAlt = nToys;
-            if (nullToys.size() < nToys) {
-               addNullToys(nToys - nullToys.size());
+
+      size_t nToys = 0;
+      size_t nToysAlt = 0;
+      bool autoToys = !sWhat.Contains("toys=");
+      if(!autoToys) {
+         // extract number of toys required ... format is "nullToys.altToysFraction" if altToysFraction=0 then use
+         // same for both, unless explicitly set (i.e. N.0) then means we want no alt toys
+         // e.g. if doing just pnull significance
+         TString toyNum = sWhat(sWhat.Index("toys=") + 5, sWhat.Length());
+         nToys = toyNum.Atoi();
+         nToysAlt = (toyNum.Atof() - nToys) * nToys;
+         if (nToysAlt == 0 && !toyNum.Contains('.') && !doNull)
+            nToysAlt = nToys;
+         if (nullToys.size() < nToys) {
+            addNullToys(nToys - nullToys.size());
+         }
+         if (altToys.size() < nToysAlt) {
+            addAltToys(nToysAlt - altToys.size());
+         }
+      } else {
+         // auto toys
+         if(doCLs) {
+            auto obs = getVal(sWhat + " readonly");
+            double target=0.05; double relErrThreshold = 2;
+            double diff = (target < 0) ? obs.first : std::abs(obs.first - target);
+            double err = obs.second;
+            size_t maxToys = gEnv->GetValue("XRooFit.MaxToys",10000);
+            size_t nAltToys = 100;
+            // target mode is only used in auto toy generation
+            if((nullToys.size() < maxToys || altToys.size()<nAltToys) && (std::isnan(err) || (err > 1e-4 && diff <= relErrThreshold * err))) {
+               // auto toy-generating for limits .. do in blocks of 100
+               addCLsToys(nAltToys, 0/*seed*/, 0.05, nSigma);
             }
-            if (altToys.size() < nToysAlt) {
-               addAltToys(nToysAlt - altToys.size());
-            }
-         } else if (doCLs && toys) {
-            // auto toy-generating for limits .. do in blocks of 100
-            addCLsToys(100, 0, 0.05, nSigma);
-         } else if(toys) {
-            throw std::runtime_error("Auto-generating toys for anything other than CLs not yet supported, please specify number of toys with 'toys=N' ");
+         } else {
+            throw std::runtime_error("Auto-generating toys for anything other than CLs not yet supported, please "
+                                     "specify number of toys with 'toys=N' ");
          }
       }
+
    }
 
    struct RestoreNll {
@@ -1559,7 +1611,19 @@ void xRooNLLVar::xRooHypoPoint::Print(Option_t *) const
       if (!std::isnan(v->getVal()))
          any_alt = true;
    }
-   std::cout << " , pllType: " << fPllType << std::endl;
+   std::cout << " , pllType: ";
+   switch (fPllType) {
+   case 0: std::cout << "tmu"; break;
+   case 1: std::cout << "qmu or qmutilde"; break; // should check for 'physical' to decide if is latter
+   case 2: std::cout << "q0"; break;
+   case 4: std::cout << "u0"; break;
+   default: std::cout << "unknown"; break;
+   }
+   std::cout << std::endl;
+
+   if (fPllType == xRooFit::Asymptotics::Unknown) {
+      std::cout << " obs ts: " << obs_ts << " +/- " << obs_ts_err << std::endl;
+   }
 
    std::cout << " -        ufit: ";
    if (fUfit) {
@@ -1623,7 +1687,7 @@ void xRooNLLVar::xRooHypoPoint::Print(Option_t *) const
    }
    if (fLbound_cfit) {
       std::cout << " - cfit_lbound: " << fLbound_cfit->GetName() << " " << fLbound_cfit->minNll()
-                << " (status=" << fLbound_cfit->status() << ")";
+                << " (status=" << fLbound_cfit->status() << ")" << std::endl;
    }
    if (fGenFit)
       std::cout << " -      gfit: " << fGenFit->GetName() << std::endl;
@@ -1678,6 +1742,10 @@ xRooNLLVar::xRooHypoPoint::xRooHypoPoint(std::shared_ptr<RooStats::HypoTestResul
          xRooFit::Asymptotics::PLLType(hypoTestResult->GetFitInfo()->getGlobalObservables()->getCatIndex("pllType"));
       isExpected = hypoTestResult->GetFitInfo()->getGlobalObservables()->getRealValue("isExpected");
 
+      // load obsTS value
+      obs_ts = hypoTestResult->GetTestStatisticData();
+      obs_ts_err = hypoTestResult->GetFitInfo()->getGlobalObservables()->getRealValue("obs_ts_err");
+
       // load the toys
       auto toys = hypoTestResult->GetNullDetailedOutput();
       if (toys) {
@@ -1723,6 +1791,14 @@ std::shared_ptr<xRooNLLVar::xRooHypoPoint> xRooNLLVar::xRooHypoPoint::asimov(boo
          // dynamic_cast<RooRealVar *>(p)->removeRange("physical"); -- can't use this as will modify shared property
          if (auto v = dynamic_cast<RooRealVar *>(p)) {
             v->deleteSharedProperties(); // effectively removes all custom ranges
+            if (v->getVal() == 0) {
+               // for discovery tests, we generate asimov at mu!=0 and then evaluate the two sided
+               // at some value of mu. Normally we would use mu=0 but if we have a bin
+               // with only signal contribution (no bkg) will get asimov data in that bin
+               // and no prediction ... the cfit(mu=0) will never succeed on this
+               // so lets move to 0.1% the alt value instead (the value used to generate)
+               v->setVal(theFit->constPars().getRealValue(v->GetName()) * gEnv->GetValue("XRooFit.AsimovNullValFactor",1e-3));
+            }
          }
       }
 
@@ -1747,15 +1823,19 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::pNull_asymp(double nSigma
    auto first_poi = dynamic_cast<RooRealVar *>(poi().first());
    if (!first_poi)
       return std::pair<double, double>(std::numeric_limits<double>::quiet_NaN(), 0);
-   auto _sigma_mu = sigma_mu();
+   double lowBound = first_poi->getMin("physical");
+   double hiBound = first_poi->getMax("physical");
+   // don't need to calculate sigma_mu if physical boundaries at infinity, PValue doesn't depend on it
+   auto _sigma_mu =
+      (lowBound == -std::numeric_limits<double>::infinity() && hiBound == std::numeric_limits<double>::infinity())
+         ? std::pair<double, double>(0, 0)
+         : sigma_mu();
    double nom = xRooFit::Asymptotics::PValue(fPllType, ts_asymp(nSigma).first, fNullVal(), fNullVal(), _sigma_mu.first,
-                                             first_poi->getMin("physical"), first_poi->getMax("physical"));
-   double up =
-      xRooFit::Asymptotics::PValue(fPllType, ts_asymp(nSigma).first + ts_asymp(nSigma).second, fNullVal(), fNullVal(),
-                                   _sigma_mu.first, first_poi->getMin("physical"), first_poi->getMax("physical"));
-   double down =
-      xRooFit::Asymptotics::PValue(fPllType, ts_asymp(nSigma).first - ts_asymp(nSigma).second, fNullVal(), fNullVal(),
-                                   _sigma_mu.first, first_poi->getMin("physical"), first_poi->getMax("physical"));
+                                             lowBound, hiBound);
+   double up = xRooFit::Asymptotics::PValue(fPllType, ts_asymp(nSigma).first + ts_asymp(nSigma).second, fNullVal(),
+                                            fNullVal(), _sigma_mu.first, lowBound, hiBound);
+   double down = xRooFit::Asymptotics::PValue(fPllType, ts_asymp(nSigma).first - ts_asymp(nSigma).second, fNullVal(),
+                                              fNullVal(), _sigma_mu.first, lowBound, hiBound);
    return std::pair(nom, std::max(std::abs(up - nom), std::abs(down - nom)));
 }
 
@@ -1818,8 +1898,10 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::pCLs_asymp(double nSigma)
 
 xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::ts_asymp(double nSigma)
 {
-   if (std::isnan(nSigma))
-      return pll();
+   if (std::isnan(nSigma)) {
+      return (fPllType == xRooFit::Asymptotics::Unknown) ? std::make_pair(obs_ts, obs_ts_err) : pll();
+   }
+
    auto first_poi = dynamic_cast<RooRealVar *>(poi().first());
    auto _sigma_mu = sigma_mu();
    if (!first_poi || (!std::isnan(nSigma) && std::isnan(_sigma_mu.first)))
@@ -1837,8 +1919,9 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::ts_asymp(double nSigma)
 
 xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::ts_toys(double nSigma)
 {
-   if (std::isnan(nSigma))
-      return pll();
+   if (std::isnan(nSigma)) {
+      return ts_asymp();
+   }
    // nans should appear in the alt toys first ... so loop until past nans
    size_t firstToy = 0;
    while (firstToy < altToys.size() && std::isnan(std::get<1>(altToys[firstToy])))
@@ -1846,7 +1929,7 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::ts_toys(double nSigma)
    if (firstToy >= altToys.size())
       return std::pair(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
    int targetIdx =
-      (altToys.size() - firstToy) * ROOT::Math::gaussian_cdf(nSigma) + firstToy; // TODO: Account for weights
+      (altToys.size() - firstToy) * ROOT::Math::gaussian_cdf_c(nSigma) + firstToy; // TODO: Account for weights
    return std::pair(std::get<1>(altToys[targetIdx]), (std::get<1>(altToys[std::min(int(altToys.size()), targetIdx)]) -
                                                       std::get<1>(altToys[std::max(0, targetIdx)])) /
                                                         2.);
@@ -1877,10 +1960,17 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::pll(bool readOnly)
                      : xRooFit::Asymptotics::CompatFactor(fPllType, fNullVal(), mu_hat().getVal());
    if (cFactor == 0)
       return std::pair<double, double>(0, 0);
-   if (!cfit_null(readOnly) || allowedStatusCodes.find(cfit_null(readOnly)->status()) == allowedStatusCodes.end())
+   auto _cfit_null = cfit_null(readOnly);
+   if (!_cfit_null || allowedStatusCodes.find(_cfit_null->status()) == allowedStatusCodes.end())
       return std::pair<double, double>(std::numeric_limits<double>::quiet_NaN(), 0);
    // std::cout << cfit->minNll() << ":" << cfit->edm() << " " << ufit->minNll() << ":" << ufit->edm() << std::endl;
-   return std::pair<double, double>(2. * cFactor * (cfit_null(readOnly)->minNll() - _ufit->minNll()),
+   double diff = _cfit_null->minNll() - _ufit->minNll();
+   if (diff < 0) {
+      // use edm to attempt a small correction to the diff, i.e. assume edm is an additional correction required to
+      // minNll
+      diff += (_ufit->edm() - _cfit_null->edm());
+   }
+   return std::pair<double, double>(2. * cFactor * diff,
                                     2. * cFactor * sqrt(pow(cfit_null(readOnly)->edm(), 2) + pow(_ufit->edm(), 2)));
    // return 2.*cFactor*(cfit->minNll()+cfit->edm() - ufit->minNll()+ufit->edm());
 }
@@ -2186,8 +2276,8 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoPoint::sigma_mu(bool readOnly)
    }
 
    auto out = asi->pll(readOnly);
-   return std::pair<double, double>(std::abs(fNullVal() - fAltVal()) / sqrt(out.first),
-                                    out.second * 0.5 * std::abs(fNullVal() - fAltVal()) /
+   return std::pair<double, double>(std::abs(asi->fNullVal() - fAltVal()) / sqrt(out.first),
+                                    out.second * 0.5 * std::abs(asi->fNullVal() - fAltVal()) /
                                        (out.first * sqrt(out.first)));
 }
 
@@ -2307,6 +2397,8 @@ size_t xRooNLLVar::xRooHypoPoint::addToys(bool alt, int nToys, int initialSeed, 
       throw std::runtime_error("Cannot add toys, invalid conditional fit");
    }
 
+   maxToys = std::min(maxToys,(size_t)gEnv->GetValue("XRooFit.MaxToys",10000));
+
    auto condition = [&]() { // returns true if need more toys
       if (std::isnan(target))
          return false;
@@ -2325,6 +2417,8 @@ size_t xRooNLLVar::xRooHypoPoint::addToys(bool alt, int nToys, int initialSeed, 
                alt = (pAlt.second * pNull.first > pNull.second * pAlt.first);
                if ((alt ? pAlt.second : pNull.second) < 1e-4)
                   return false; // stop if error gets too small
+               if( ((alt) ? altToys.size() : nullToys.size()) >= maxToys )
+                  return false; // stop if hit maxToys
             }
             return true;
          }
@@ -2388,10 +2482,10 @@ size_t xRooNLLVar::xRooHypoPoint::addToys(bool alt, int nToys, int initialSeed, 
       for (size_t i = 0; i < nnToys; i++) {
          int seed = RooRandom::randomGenerator()->Integer(std::numeric_limits<uint32_t>::max());
          auto toy = ((alt) ? generateAlt(seed) : generateNull(seed));
-         TDirectory *tmp = gDirectory;
-         gDirectory = nullptr; // disables any saving of fit results for toys
-         toys.push_back(std::make_tuple(seed, toy.pll().first, 1.));
-         gDirectory = tmp;
+         {
+            TDirectory::TContext ctx{nullptr}; // disables any saving of fit results for toys
+            toys.push_back(std::make_tuple(seed, toy.pll().first, 1.));
+         }
          (alt ? altToysAdded : toysAdded)++;
          if (std::isnan(std::get<1>(toys.back())))
             nans++;
@@ -2409,7 +2503,7 @@ size_t xRooNLLVar::xRooHypoPoint::addToys(bool alt, int nToys, int initialSeed, 
             std::cout << "..." << std::flush;
             lasti = altToysAdded + toysAdded;
             s.Reset();
-            if(!gROOT->IsBatch()) {
+            if (!gROOT->IsBatch()) {
                Draw();
                if (gPad) {
                   gPad->Update();
@@ -2462,7 +2556,7 @@ size_t xRooNLLVar::xRooHypoPoint::addToys(bool alt, int nToys, int initialSeed, 
       }
       std::cout << "toys " << TString::Format("[%.2f toys/s overall]", double(toysAdded + altToysAdded) / s2.RealTime())
                 << std::endl;
-      if(!gROOT->IsBatch()) {
+      if (!gROOT->IsBatch()) {
          Draw();
          if (gPad) {
             gPad->Update();
@@ -2493,52 +2587,6 @@ void xRooNLLVar::xRooHypoPoint::addCLsToys(int nToys, int seed, double target, d
 {
    addToys(false, nToys, seed, target, target_nSigma, true);
    return;
-   //
-   //   auto condition = [&](bool doingAlt=false) { // returns true if need more toys
-   //      if(std::isnan(target)) return false;
-   //      auto pval = pCLs_toys(target_nSigma);
-   //      if (!std::isnan(pval.first)) {
-   //         double diff = std::abs(pval.first - target);
-   //         double err = pval.second;
-   //         if (err > 1e-4 && diff <= 2 * pval.second) {
-   //            return true; // more toys needed
-   //            // decide which type we'd want to generate
-   //            // if it matches the type we are generating, then return true
-   //            auto pNull = pNull_toys(target_nSigma);
-   //            auto pAlt = pAlt_toys(target_nSigma);
-   //            if ((doingAlt ? pAlt.second : pNull.second) < 1e-4) return false; // stop if error gets too small
-   //            bool doAlt = (pAlt.second * pNull.first > pNull.second * pAlt.first);
-   //            return doAlt == doingAlt;
-   //         }
-   //      }
-   //      return false;
-   //   };
-   //   while(condition()) {
-   //      bool doAlt = false;
-   //      double relErrThreshold = 2;
-   //      if(nullToys.size()<size_t(nToys)) {
-   //         addToys(false,nToys);continue;
-   //      } else if(altToys.size()<size_t(nToys)) {
-   //         addToys(true,nToys);continue;
-   //      } else {
-   //         // see which have bigger errors ... generate more of that ...
-   //         auto pNull = pNull_toys(target_nSigma);
-   //         auto pAlt = pAlt_toys(target_nSigma);
-   //         doAlt = (pAlt.second*pNull.first > pNull.second*pAlt.first);
-   //         if( (doAlt ? pAlt.second : pNull.second) < 1e-4 ) break; // stop if error gets too small
-   //         auto pCLs = pCLs_toys(target_nSigma);
-   //         relErrThreshold = (doAlt) ? (pNull.second/pNull.first) : (pAlt.second/pAlt.first);
-   //         relErrThreshold = std::min(2.,std::abs(relErrThreshold));
-   //         std::cout << "Current pCLs = " << pCLs.first << " +/- " << pCLs.second
-   //                   << " (pNull = " << pNull.first << " +/- " << pNull.second
-   //                  << " , pAlt = " << pAlt.first << " +/- " << pAlt.second << ") ... generating more " << (doAlt ?
-   //                  "alt" : "null") << " toys " << relErrThreshold  << std::endl;
-   //
-   //      }
-   //      if( addToys(doAlt, nToys/*, seed, -1, target_nSigma,relErrThreshold*/) == 0) {
-   //         break; // no toys got added, so stop looping
-   //      }
-   //   }
 }
 
 xRooNLLVar::xRooHypoPoint
@@ -2553,6 +2601,10 @@ xRooNLLVar::hypoPoint(const char *poiValues, double alt_value, const xRooFit::As
    AutoRestorer snap(*fFuncVars);
 
    out.nllVar = std::make_shared<xRooNLLVar>(*this);
+   // clear the underlying RooAbsReal, so that we don't accidentally alter it (e.g. setAttribute readOnly)
+   // and therefore alter the xRooNLLVar object we are creating this hypoPoint from
+   // basically ensure the hypoPoint has an independent version of the function
+   out.nllVar->reset();
    out.fData = getData();
 
    TStringToken pattern(poiValues, ",");
@@ -2583,14 +2635,7 @@ xRooNLLVar::hypoPoint(const char *poiValues, double alt_value, const xRooFit::As
    if (poiNames == "") {
       throw std::runtime_error("No poi");
    }
-   if (!std::isnan(alt_value)) {
-      std::unique_ptr<RooAbsCollection> thePoi(fFuncVars->selectByName(poiNames));
-      for (auto b : *thePoi) {
-         if (!static_cast<RooRealVar *>(b)->hasRange("physical")) {
-            static_cast<RooRealVar *>(b)->setRange("physical", 0, std::numeric_limits<double>::infinity());
-         }
-      }
-   }
+
    auto _snap = std::unique_ptr<RooAbsCollection>(fFuncVars->selectByAttrib("Constant", true))->snapshot();
    _snap->setAttribAll("poi", false);
    std::unique_ptr<RooAbsCollection> _poi(_snap->selectByName(poiNames));
@@ -2615,10 +2660,33 @@ xRooNLLVar::hypoPoint(const char *poiValues, double alt_value, const xRooFit::As
          _type = xRooFit::Asymptotics::OneSidedPositive;
       } else {
          _type = xRooFit::Asymptotics::Uncapped;
+         // for uncapped, should check min is not at physical boundary
+         for (auto b : out.poi()) {
+            if (auto r = dynamic_cast<RooRealVar *>(b)) {
+               if (r->hasRange("physical") && r->getMin() >= r->getMin("physical")) {
+                  ::Info(
+                     "xRooNLLVar::hypoPoint",
+                     "fitting min of %s is >= physical limit (%g), but using uncapped test-statistic, so will set to "
+                     "-max = %g",
+                     r->GetName(), r->getMin("physical"), -r->getMax());
+                  r->setMin(-r->getMax());
+               }
+            }
+         }
       }
    }
 
    out.fPllType = _type;
+
+   // if doing onesidedpositive with an alt value, will assume we need a physical boundary
+   if (!std::isnan(alt_value) && out.fPllType == xRooFit::Asymptotics::OneSidedPositive) {
+      std::unique_ptr<RooAbsCollection> thePoi(fFuncVars->selectByName(poiNames));
+      for (auto b : *thePoi) {
+         if (!static_cast<RooRealVar *>(b)->hasRange("physical")) {
+            static_cast<RooRealVar *>(b)->setRange("physical", 0, std::numeric_limits<double>::infinity());
+         }
+      }
+   }
 
    return out;
 }
@@ -2707,7 +2775,7 @@ void xRooNLLVar::xRooHypoPoint::Draw(Option_t *opt)
       _max = std::max(std::get<1>(p), _max);
    }
 
-   auto obs = pll();
+   auto obs = ts_asymp();
    if (!std::isnan(obs.first)) {
       _min = std::min(obs.first - std::abs(obs.first) * 0.1, _min);
       _max = std::max(obs.first + std::abs(obs.first) * 0.1, _max);
@@ -2715,12 +2783,17 @@ void xRooNLLVar::xRooHypoPoint::Draw(Option_t *opt)
    // these are used down below to add obs p-values to legend, but up here because can trigger fits that create asimov
    auto pNull = pNull_toys();
    auto pAlt = pAlt_toys();
-   auto pNullA = pNull_asymp();
-   auto pAltA = pAlt_asymp();
+   auto pNullA = (fPllType == xRooFit::Asymptotics::Unknown)
+                    ? std::pair(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN())
+                    : pNull_asymp();
+   auto pAltA = (fPllType == xRooFit::Asymptotics::Unknown)
+                   ? std::pair(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN())
+                   : pAlt_asymp();
    sigma_mu(true);
-   auto asi = (fAsimov && fAsimov->fUfit && fAsimov->fNull_cfit) ? fAsimov->pll().first
-                                                                 : std::numeric_limits<double>::quiet_NaN();
-   if (!std::isnan(asi) && asi > 0 && fPllType != xRooFit::Asymptotics::Unknown) {
+   auto asi = (fPllType != xRooFit::Asymptotics::Unknown && fAsimov && fAsimov->fUfit && fAsimov->fNull_cfit)
+                 ? fAsimov->pll().first
+                 : std::numeric_limits<double>::quiet_NaN();
+   if (!std::isnan(asi) && asi > 0) {
       // can calculate asymptotic distributions,
       _min = std::min(asi - std::abs(asi), _min);
       _max = std::max(asi + std::abs(asi), _max);
@@ -2768,6 +2841,7 @@ void xRooNLLVar::xRooHypoPoint::Draw(Option_t *opt)
       h->SetLineColor(isAlt ? kRed : kBlue);
       h->SetLineWidth(2);
       h->SetMarkerSize(0);
+      h->SetStats(false);
       h->SetBit(kCanDelete);
       return h;
    };
@@ -2950,20 +3024,44 @@ double xRooNLLVar::xRooHypoPoint::fAltVal()
    return (first_poi == nullptr) ? std::numeric_limits<double>::quiet_NaN() : first_poi->getVal();
 }
 
-xRooNLLVar::xRooHypoSpace xRooNLLVar::hypoSpace(const char *parName, int nPoints, double low, double high,
-                                                double alt_value, const xRooFit::Asymptotics::PLLType &pllType)
+void xRooNLLVar::xRooHypoPoint::setNullVal(double val)
 {
-   if (nPoints < 0) {
-      // catches case where pyROOT has converted TestStatistic enum to int
-      int tsType = nPoints;
-      double alt_val = std::numeric_limits<double>::quiet_NaN();
-      if (tsType == xRooFit::TestStatistic::qmutilde || tsType == xRooFit::TestStatistic::qmu) {
-         alt_val = 0;
-      } else if (tsType == xRooFit::TestStatistic::q0 || tsType == xRooFit::TestStatistic::uncappedq0) {
-         alt_val = 1;
+   auto first_poi = dynamic_cast<RooAbsRealLValue *>(poi().first());
+   if (!first_poi) {
+      throw std::runtime_error("HypoPoint has no POI, cannot set null value");
+   }
+   first_poi->setVal(val);
+}
+void xRooNLLVar::xRooHypoPoint::setAltVal(double val)
+{
+   auto first_poi = dynamic_cast<RooAbsArg *>(poi().first());
+   if (!first_poi) {
+      throw std::runtime_error("HypoPoint has no POI, cannot set alt value");
+   }
+   first_poi->setStringAttribute("altVal", TString::Format("%g", val).Data());
+}
+
+xRooNLLVar::xRooHypoSpace xRooNLLVar::hypoSpace(const char *parName, int nPoints, double low, double high,
+                                                double alt_value, const xRooFit::Asymptotics::PLLType &pllType,
+                                                int tsType)
+{
+   if (nPoints < 0 || tsType < 0) {
+      // nPoints<0 catches case where pyROOT has converted TestStatistic enum to int
+      if (nPoints < 0) {
+         tsType = nPoints;
+         nPoints = int(low + 0.5);
+         low = high;
+         high = alt_value;
+      }
+      if (alt_value == std::numeric_limits<double>::quiet_NaN()) {
+         if (tsType == xRooFit::TestStatistic::qmutilde || tsType == xRooFit::TestStatistic::qmu) {
+            alt_value = 0;
+         } else if (tsType == xRooFit::TestStatistic::q0 || tsType == xRooFit::TestStatistic::uncappedq0) {
+            alt_value = 1;
+         }
       }
 
-      auto out = hypoSpace(parName, pllType, alt_val);
+      auto out = hypoSpace(parName, pllType, alt_value);
 
       // TODO: things like the physical range and alt value can't be stored on the poi
       // because if they change they will change for all hypoSpaces at once, so cannot have
@@ -2973,10 +3071,10 @@ xRooNLLVar::xRooHypoSpace xRooNLLVar::hypoSpace(const char *parName, int nPoints
          if (tsType == xRooFit::TestStatistic::qmutilde) {
             dynamic_cast<RooRealVar *>(p)->setRange("physical", 0, std::numeric_limits<double>::infinity());
             Info("xRooNLLVar::hypoSpace", "Setting physical range of %s to [0,inf]", p->GetName());
-         } else if (dynamic_cast<RooRealVar *>(p)->hasRange("physical")) {
-            dynamic_cast<RooRealVar *>(p)->removeRange("physical");
-            Info("xRooNLLVar::hypoSpace", "Removing physical range of %s",
-                 p->GetName());
+         } else if (auto v = dynamic_cast<RooRealVar *>(p); v->hasRange("physical")) {
+            v->removeMin("physical");
+            v->removeMax("physical"); // v->removeRange("physical");
+            Info("xRooNLLVar::hypoSpace", "Removing physical range of %s", p->GetName());
          }
       }
 
@@ -2989,15 +3087,16 @@ xRooNLLVar::xRooHypoSpace xRooNLLVar::hypoSpace(const char *parName, int nPoints
          out.fTestStatType = xRooFit::Asymptotics::OneSidedNegative;
       }
 
-      // in this case the arguments are shifted over by one
-      if (int(low + 0.5) > 0) {
-         out.AddPoints(parName, int(low + 0.5), high, alt_value);
+      if (nPoints > 0) {
+         out.AddPoints(parName, nPoints, low, high);
       } else {
-         if (!std::isnan(high) && !std::isnan(alt_value) && !(std::isinf(high) && std::isinf(alt_value))) {
-            for (auto p : out.poi()) {
-               dynamic_cast<RooRealVar *>(p)->setRange("scan", high, alt_value);
+         // if (!std::isnan(low) && !std::isnan(high) && !(std::isinf(low) && std::isinf(high))) {
+         for (auto p : out.poi()) {
+            if (auto r = dynamic_cast<RooRealVar *>(p)) {
+               r->setRange("scan", std::isnan(low) ? r->getMin() : low, std::isnan(high) ? r->getMax() : high);
             }
          }
+         //}
       }
       return out;
    }
@@ -3006,11 +3105,13 @@ xRooNLLVar::xRooHypoSpace xRooNLLVar::hypoSpace(const char *parName, int nPoints
    if (nPoints > 0)
       hs.AddPoints(parName, nPoints, low, high);
    else {
-      if (!std::isnan(low) && !std::isnan(high) && !(std::isinf(low) && std::isinf(high))) {
-         for (auto p : hs.poi()) {
-            dynamic_cast<RooRealVar *>(p)->setRange("scan", low, high);
+      // if (!std::isnan(low) && !std::isnan(high) && !(std::isinf(low) && std::isinf(high))) {
+      for (auto p : hs.poi()) {
+         if (auto r = dynamic_cast<RooRealVar *>(p)) {
+            r->setRange("scan", std::isnan(low) ? r->getMin() : low, std::isnan(high) ? r->getMax() : high);
          }
       }
+      //}
    }
    return hs;
 }
@@ -3041,10 +3142,18 @@ xRooNLLVar::hypoSpace(const char *parName, const xRooFit::Asymptotics::PLLType &
       throw std::runtime_error("You must specify at least one POI for the hypoSpace");
    }*/
    s.fNlls[s.fPdfs.begin()->second] = std::make_shared<xRooNLLVar>(*this);
+   // clear the underlying RooAbsReal, so that we don't accidentally alter it (e.g. setAttribute readOnly)
+   // and therefore alter the xRooNLLVar object we are creating this hypoPoint from
+   // basically ensure the hypoPoint has an independent version of the function
+   s.fNlls[s.fPdfs.begin()->second]->reset();
    s.fTestStatType = pllType;
 
    for (auto poi : s.poi()) {
       poi->setStringAttribute("altVal", std::isnan(alt_value) ? nullptr : TString::Format("%f", alt_value));
+      // default scan range to range of poi
+      if (auto r = dynamic_cast<RooRealVar *>(poi)) {
+         r->setRange("scan", r->getMin(), r->getMax());
+      }
    }
 
    return s;
@@ -3066,22 +3175,25 @@ RooStats::HypoTestResult xRooNLLVar::xRooHypoPoint::result()
       nllVar->get()->setAttribute("readOnly");
    }
 
-   auto ts_obs = ts_asymp();
-
-   out.SetTestStatisticData(ts_obs.first);
+   out.SetTestStatisticData(ts_asymp().first);
 
    // build a ds to hold all fits ... store coords in the globs list of the nullDist
    // also need to store at least mu_hat value(s)
    RooArgList fitDetails;
    RooArgList fitMeta;
-   fitMeta.addClone(RooCategory(
-      "pllType", "test statistic type",
-      {{"TwoSided", 0}, {"OneSidedPositive", 1}, {"OneSidedNegative", 2}, {"Uncapped", 3}, {"Unknown", 4}}));
+   fitMeta.addClone(RooCategory("pllType", "test statistic type",
+                                {{"TwoSided", 0},
+                                 {"OneSidedPositive", 1},
+                                 {"OneSidedNegative", 2},
+                                 {"OneSidedAbsolute", 3},
+                                 {"Uncapped", 4},
+                                 {"Unknown", 5}}));
    if (ufit()) {
       fitMeta.addClone(ufit()->floatParsFinal());
    }
    fitMeta.setCatIndex("pllType", int(fPllType));
    fitMeta.addClone(RooRealVar("isExpected", "isExpected", int(isExpected)));
+   fitMeta.addClone(RooRealVar("obs_ts_err", "obs_ts_err", obs_ts_err));
    fitDetails.addClone(RooCategory("type", "fit type",
                                    {{"ufit", 0},
                                     {"cfit_null", 1},
@@ -3200,7 +3312,7 @@ RooStats::HypoTestResult xRooNLLVar::xRooHypoPoint::result()
          pAlt_toys().second); // overrides binomial error used in SamplingDistribution::IntegralAndError
 #endif
 
-   } else {
+   } else if (fPllType != xRooFit::Asymptotics::Unknown) {
 #if ROOT_VERSION_CODE < ROOT_VERSION(6, 27, 00)
       out.fAlternatePValue = pAlt_asymp().first;
       out.fAlternatePValueError = pAlt_asymp().second;
@@ -3217,13 +3329,15 @@ RooStats::HypoTestResult xRooNLLVar::xRooHypoPoint::result()
    return out;
 }
 
-std::string cling::printValue(const xRooNLLVar::xValueWithError *v)
+END_XROOFIT_NAMESPACE
+
+std::string cling::printValue(const XROOFIT_NAMESPACE_NAME::xRooNLLVar::xValueWithError *v)
 {
    if (!v)
       return "xValueWithError: nullptr\n";
-   return Form("%f +/- %f", v->first, v->second);
+   return v->__repr__();
 }
-std::string cling::printValue(const std::map<std::string, xRooNLLVar::xValueWithError> *m)
+std::string cling::printValue(const std::map<std::string, XROOFIT_NAMESPACE_NAME::xRooNLLVar::xValueWithError> *m)
 {
    if (!m)
       return "nullptr\n";
@@ -3234,5 +3348,3 @@ std::string cling::printValue(const std::map<std::string, xRooNLLVar::xValueWith
    out += "}\n";
    return out;
 }
-
-END_XROOFIT_NAMESPACE

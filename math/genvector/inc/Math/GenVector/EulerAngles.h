@@ -22,6 +22,7 @@
 #include "Math/GenVector/PositionVector3D.h"
 #include "Math/GenVector/LorentzVector.h"
 #include "Math/GenVector/3DConversions.h"
+#include "TMath.h"
 #include <algorithm>
 #include <cassert>
 
@@ -40,7 +41,7 @@ namespace Math {
 
       @ingroup GenVector
 
-      @sa Overview of the @ref GenVector "physics vector library"
+      @see GenVector
    */
 class EulerAngles {
 
@@ -265,14 +266,15 @@ public:
    /**
       Rotation operation on an arbitrary vector v.
       Preconditions:  v must implement methods x(), y(), and z()
-      and the arbitrary vector type must have a constructor taking (x,y,z)
+      and the arbitrary vector type must have a constructor taking (x,y,z). GenVector coordinate systems whose
+      constructors take other coordinates use SetXYZ() instead.
    */
    template <class ForeignVector>
    ForeignVector
    operator() (const  ForeignVector & v) const {
       DisplacementVector3D< Cartesian3D<double> > xyz(v);
       DisplacementVector3D< Cartesian3D<double> > rxyz = operator()(xyz);
-      return ForeignVector ( rxyz.X(), rxyz.Y(), rxyz.Z() );
+      return Impl::MakeFromXYZ<ForeignVector>(rxyz.X(), rxyz.Y(), rxyz.Z());
    }
 
    /**
@@ -345,7 +347,7 @@ private:
    double fTheta;   // X rotation angle (second) defined only [0,PI]
    double fPsi;     // Z rotation angle (third)  defined in [-PI,PI]
 
-   static double Pi() { return M_PI; }
+   static double Pi() { return TMath::Pi(); }
 
 };  // EulerAngles
 

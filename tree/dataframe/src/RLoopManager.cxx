@@ -15,10 +15,13 @@
 #include "ROOT/RDF/RDefineReader.hxx" // RDefinesWithReaders
 #include "ROOT/RDF/RFilterBase.hxx"
 #include "ROOT/RDF/RLoopManager.hxx"
+#include "ROOT/RNTupleProcessor.hxx"
 #include "ROOT/RDF/RRangeBase.hxx"
 #include "ROOT/RDF/RVariationBase.hxx"
 #include "ROOT/RDF/RVariationReader.hxx" // RVariationsWithReaders
 #include "ROOT/RLogger.hxx"
+#include "ROOT/RNTuple.hxx"
+#include "ROOT/RNTupleDS.hxx"
 #include "RtypesCore.h" // Long64_t
 #include "TStopwatch.h"
 #include "TBranchElement.h"
@@ -27,6 +30,7 @@
 #include "TEntryList.h"
 #include "TFile.h"
 #include "TFriendElement.h"
+#include "TInterpreter.h"
 #include "TROOT.h" // IsImplicitMTEnabled, gCoreMutex, R__*_LOCKGUARD
 #include "TTreeReader.h"
 #include "TTree.h" // For MaxTreeSizeRAII. Revert when #6640 will be solved.
@@ -39,28 +43,8 @@
 #include "ROOT/RSlotStack.hxx"
 #endif
 
-#ifdef R__HAS_ROOT7
-#include "ROOT/RNTuple.hxx"
-#include "ROOT/RNTupleDS.hxx"
-#endif
-
-#ifdef R__UNIX
-// Functions needed to perform EOS XRootD redirection in ChangeSpec
-#include "TEnv.h"
+#include "ROOT/InternalIOUtils.hxx"
 #include "TSystem.h"
-#ifndef R__FBSD
-#include <sys/xattr.h>
-#else
-#include <sys/extattr.h>
-#endif
-#ifdef R__MACOSX
-/* On macOS getxattr takes two extra arguments that should be set to 0 */
-#define getxattr(path, name, value, size) getxattr(path, name, value, size, 0u, 0)
-#endif
-#ifdef R__FBSD
-#define getxattr(path, name, value, size) extattr_get_file(path, EXTATTR_NAMESPACE_USER, name, value, size)
-#endif
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -92,153 +76,84 @@ std::string &GetCodeToJit()
    return code;
 }
 
-bool ContainsLeaf(const std::set<TLeaf *> &leaves, TLeaf *leaf)
+std::string &GetCodeToDeclare()
 {
-   return (leaves.find(leaf) != leaves.end());
+   static std::string code;
+   return code;
 }
 
-///////////////////////////////////////////////////////////////////////////////
-/// This overload does not check whether the leaf/branch is already in bNamesReg. In case this is a friend leaf/branch,
-/// `allowDuplicates` controls whether we add both `friendname.bname` and `bname` or just the shorter version.
-void InsertBranchName(std::set<std::string> &bNamesReg, ColumnNames_t &bNames, const std::string &branchName,
-                             const std::string &friendName, bool allowDuplicates)
+// Signature of all helper functions that are created by JIT helpers, see
+// Book*Jit and JitBuildAction in RDFInterfaceUtils.cxx
+using JitHelperFunc_t = void (*)(const std::vector<std::string> &, ROOT::Internal::RDF::RColumnRegister &,
+                                 ROOT::Detail::RDF::RLoopManager &, void *, std::shared_ptr<void> *);
+std::unordered_map<std::size_t, JitHelperFunc_t> &GetJitHelperFuncMap()
 {
-   if (!friendName.empty()) {
-      // In case of a friend tree, users might prepend its name/alias to the branch names
-      const auto friendBName = friendName + "." + branchName;
-      if (bNamesReg.insert(friendBName).second)
-         bNames.push_back(friendBName);
-   }
-
-   if (allowDuplicates || friendName.empty()) {
-      if (bNamesReg.insert(branchName).second)
-         bNames.push_back(branchName);
-   }
+   static std::unordered_map<std::size_t, JitHelperFunc_t> map;
+   return map;
+}
+std::unordered_map<std::size_t, std::size_t> &GetJitFuncBodyToFuncIdMap()
+{
+   static std::unordered_map<std::size_t, std::size_t> map;
+   return map;
 }
 
-///////////////////////////////////////////////////////////////////////////////
-/// This overload makes sure that the TLeaf has not been already inserted.
-void InsertBranchName(std::set<std::string> &bNamesReg, ColumnNames_t &bNames, const std::string &branchName,
-                             const std::string &friendName, std::set<TLeaf *> &foundLeaves, TLeaf *leaf,
-                             bool allowDuplicates)
+void DeclareAndRetrieveDeferredJitCalls(const std::string &codeToDeclare)
 {
-   const bool canAdd = allowDuplicates ? true : !ContainsLeaf(foundLeaves, leaf);
-   if (!canAdd) {
-      return;
+   // This function uses the interpreter and writes to the caches.
+   R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
+
+   // Step 1: Declare the DeferredJitCall functions to the interpreter
+   // We use ProcessLine to ensure meta functionality (e.g. autoloading) is
+   // processed when needed.
+   // If instead we used Declare, builds with runtime_cxxmodules=OFF would fail
+   // in jitted actions with custom helpers with errors like:
+   // error: 'MyHelperType' is an incomplete type
+   // return std::make_unique<Action_t>(Helper_t(std::move(*h)), bl, std::move(prevNode), colRegister);
+   //                                   ^
+   TInterpreter::EErrorCode interpErrorCode(TInterpreter::kNoError);
+   gInterpreter->ProcessLine(codeToDeclare.c_str(), &interpErrorCode);
+   if (interpErrorCode != TInterpreter::kNoError) {
+      throw std::runtime_error(
+         "\nAn error occurred during just-in-time compilation in RLoopManager::Run. The lines above might "
+         "indicate the cause of the error.\nAll RDF objects that have not run their event loop yet should be "
+         "considered in an invalid state.\n");
    }
 
-   InsertBranchName(bNamesReg, bNames, branchName, friendName, allowDuplicates);
+   // Step 2: Retrieve the declared functions as function pointers, cache them
+   // for later use in RunDeferredCalls
+   auto &funcIdToFuncPointersMap = GetJitHelperFuncMap();
+   auto &funcBodyToFuncIdMap = GetJitFuncBodyToFuncIdMap();
+   auto clinfo = gInterpreter->ClassInfo_Factory("R_rdf");
+   assert(gInterpreter->ClassInfo_IsValid(clinfo));
 
-   foundLeaves.insert(leaf);
-}
-
-void ExploreBranch(TTree &t, std::set<std::string> &bNamesReg, ColumnNames_t &bNames, TBranch *b,
-                          std::string prefix, std::string &friendName, bool allowDuplicates)
-{
-   for (auto sb : *b->GetListOfBranches()) {
-      TBranch *subBranch = static_cast<TBranch *>(sb);
-      auto subBranchName = std::string(subBranch->GetName());
-      auto fullName = prefix + subBranchName;
-
-      std::string newPrefix;
-      if (!prefix.empty())
-         newPrefix = fullName + ".";
-
-      ExploreBranch(t, bNamesReg, bNames, subBranch, newPrefix, friendName, allowDuplicates);
-
-      auto branchDirectlyFromTree = t.GetBranch(fullName.c_str());
-      if (!branchDirectlyFromTree)
-         branchDirectlyFromTree = t.FindBranch(fullName.c_str()); // try harder
-      if (branchDirectlyFromTree)
-         InsertBranchName(bNamesReg, bNames, std::string(branchDirectlyFromTree->GetFullName()), friendName,
-                          allowDuplicates);
-
-      if (bNamesReg.find(subBranchName) == bNamesReg.end() && t.GetBranch(subBranchName.c_str()))
-         InsertBranchName(bNamesReg, bNames, subBranchName, friendName, allowDuplicates);
-   }
-}
-
-void GetBranchNamesImpl(TTree &t, std::set<std::string> &bNamesReg, ColumnNames_t &bNames,
-                               std::set<TTree *> &analysedTrees, std::string &friendName, bool allowDuplicates)
-{
-   std::set<TLeaf *> foundLeaves;
-   if (!analysedTrees.insert(&t).second) {
-      return;
-   }
-
-   const auto branches = t.GetListOfBranches();
-   // Getting the branches here triggered the read of the first file of the chain if t is a chain.
-   // We check if a tree has been successfully read, otherwise we throw (see ROOT-9984) to avoid further
-   // operations
-   if (!t.GetTree()) {
-      std::string err("GetBranchNames: error in opening the tree ");
-      err += t.GetName();
-      throw std::runtime_error(err);
-   }
-   if (branches) {
-      for (auto b : *branches) {
-         TBranch *branch = static_cast<TBranch *>(b);
-         const auto branchName = std::string(branch->GetName());
-         if (branch->IsA() == TBranch::Class()) {
-            // Leaf list
-            auto listOfLeaves = branch->GetListOfLeaves();
-            if (listOfLeaves->GetEntriesUnsafe() == 1) {
-               auto leaf = static_cast<TLeaf *>(listOfLeaves->UncheckedAt(0));
-               InsertBranchName(bNamesReg, bNames, branchName, friendName, foundLeaves, leaf, allowDuplicates);
-            }
-
-            for (auto leaf : *listOfLeaves) {
-               auto castLeaf = static_cast<TLeaf *>(leaf);
-               const auto leafName = std::string(leaf->GetName());
-               const auto fullName = branchName + "." + leafName;
-               InsertBranchName(bNamesReg, bNames, fullName, friendName, foundLeaves, castLeaf, allowDuplicates);
-            }
-         } else if (branch->IsA() == TBranchObject::Class()) {
-            // TBranchObject
-            ExploreBranch(t, bNamesReg, bNames, branch, branchName + ".", friendName, allowDuplicates);
-            InsertBranchName(bNamesReg, bNames, branchName, friendName, allowDuplicates);
-         } else {
-            // TBranchElement
-            // Check if there is explicit or implicit dot in the name
-
-            bool dotIsImplied = false;
-            auto be = dynamic_cast<TBranchElement *>(b);
-            if (!be)
-               throw std::runtime_error("GetBranchNames: unsupported branch type");
-            // TClonesArray (3) and STL collection (4)
-            if (be->GetType() == 3 || be->GetType() == 4)
-               dotIsImplied = true;
-
-            if (dotIsImplied || branchName.back() == '.')
-               ExploreBranch(t, bNamesReg, bNames, branch, "", friendName, allowDuplicates);
-            else
-               ExploreBranch(t, bNamesReg, bNames, branch, branchName + ".", friendName, allowDuplicates);
-
-            InsertBranchName(bNamesReg, bNames, branchName, friendName, allowDuplicates);
+   for (auto &codeAndId : funcBodyToFuncIdMap) {
+      if (auto it = funcIdToFuncPointersMap.find(codeAndId.second); it == funcIdToFuncPointersMap.end()) {
+         // fast fetch of the address via gInterpreter
+         // (faster than gInterpreter->Evaluate(function name, ret), ret->GetAsPointer())
+         // Retrieve the JIT helper function we registered via RegisterJitHelperCall
+         const std::string funcName = "jitNodeRegistrator_" + std::to_string(codeAndId.second);
+         auto declid = gInterpreter->GetFunction(clinfo, funcName.c_str());
+         if (!declid) {
+            // The interpreter failed to compile the helper. Without this check
+            // we would later dereference a null function pointer and crash.
+            gInterpreter->ClassInfo_Delete(clinfo);
+            throw std::runtime_error(
+               "\nAn error occurred during just-in-time compilation in RLoopManager::Run: failed to retrieve "
+               "the JIT helper function '" +
+               funcName +
+               "'. The lines above might indicate the cause of the error.\nAll RDF objects that have not run "
+               "their event loop yet should be considered in an invalid state.\n");
          }
+         auto minfo = gInterpreter->MethodInfo_Factory(declid);
+         assert(gInterpreter->MethodInfo_IsValid(minfo));
+         auto mname = gInterpreter->MethodInfo_GetMangledName(minfo);
+         [[maybe_unused]] auto res = funcIdToFuncPointersMap.insert(
+            {codeAndId.second, reinterpret_cast<JitHelperFunc_t>(gInterpreter->FindSym(mname))});
+         assert(res.second);
+         gInterpreter->MethodInfo_Delete(minfo);
       }
    }
-
-   // The list of friends needs to be accessed via GetTree()->GetListOfFriends()
-   // (and not via GetListOfFriends() directly), otherwise when `t` is a TChain we
-   // might not recover the list correctly (https://github.com/root-project/root/issues/6741).
-   auto friendTrees = t.GetTree()->GetListOfFriends();
-
-   if (!friendTrees)
-      return;
-
-   for (auto friendTreeObj : *friendTrees) {
-      auto friendTree = ((TFriendElement *)friendTreeObj)->GetTree();
-
-      std::string frName;
-      auto alias = t.GetFriendAlias(friendTree);
-      if (alias != nullptr)
-         frName = std::string(alias);
-      else
-         frName = std::string(friendTree->GetName());
-
-      GetBranchNamesImpl(*friendTree, bNamesReg, bNames, analysedTrees, frName, allowDuplicates);
-   }
+   gInterpreter->ClassInfo_Delete(clinfo);
 }
 
 void ThrowIfNSlotsChanged(unsigned int nSlots)
@@ -290,42 +205,6 @@ std::string LogRangeProcessing(const DatasetLogInfo &info)
    return msg.str();
 }
 
-DatasetLogInfo TreeDatasetLogInfo(const TTreeReader &r, unsigned int slot)
-{
-   const auto tree = r.GetTree();
-   const auto chain = dynamic_cast<TChain *>(tree);
-   std::string what;
-   if (chain) {
-      auto files = chain->GetListOfFiles();
-      std::vector<std::string> treeNames;
-      std::vector<std::string> fileNames;
-      for (TObject *f : *files) {
-         treeNames.emplace_back(f->GetName());
-         fileNames.emplace_back(f->GetTitle());
-      }
-      what = "trees {";
-      for (const auto &t : treeNames) {
-         what += t + ",";
-      }
-      what.back() = '}';
-      what += " in files {";
-      for (const auto &f : fileNames) {
-         what += f + ",";
-      }
-      what.back() = '}';
-   } else {
-      assert(tree != nullptr); // to make clang-tidy happy
-      const auto treeName = tree->GetName();
-      what = std::string("tree \"") + treeName + "\"";
-      const auto file = tree->GetCurrentFile();
-      if (file)
-         what += std::string(" in file \"") + file->GetName() + "\"";
-   }
-   const auto entryRange = r.GetEntriesRange();
-   const ULong64_t end = entryRange.second == -1ll ? tree->GetEntries() : entryRange.second;
-   return {std::move(what), static_cast<ULong64_t>(entryRange.first), end, slot};
-}
-
 auto MakeDatasetColReadersKey(std::string_view colName, const std::type_info &ti)
 {
    // We use a combination of column name and column type name as the key because in some cases we might end up
@@ -334,7 +213,115 @@ auto MakeDatasetColReadersKey(std::string_view colName, const std::type_info &ti
    //    df.Sum<RVecI>("stdVectorBranch");
    return std::string(colName) + ':' + ti.name();
 }
+
+/// \brief Check if object of a certain type is in the directory
+///
+/// Attempts to read an object of the specified type via TDirectory::Get, wraps
+/// it in a std::unique_ptr to avoid leaking the object.
+template <typename T>
+bool IsObjectInDir(std::string_view objName, TDirectory &dir)
+{
+   std::unique_ptr<T> o{dir.Get<T>(objName.data())};
+   return o.get();
+}
+
+/// \brief Check if a generic object is in the directory
+///
+/// Checks if a generic object is in the directory, uses TDirectory::GetKey
+/// to avoid having to deal with memory management of the object being read
+/// without having its type.
+template <>
+bool IsObjectInDir<void>(std::string_view objName, TDirectory &dir)
+{
+   return dir.GetKey(objName.data());
+}
 } // anonymous namespace
+
+/**
+ * \brief Helper function to open a file (or the first file from a glob).
+ * This function is used at construction time of an RDataFrame, to check the
+ * concrete type of the dataset stored inside the file.
+ */
+std::unique_ptr<TFile> OpenFileWithSanityChecks(std::string_view fileNameGlob)
+{
+   // Follow same logic in TChain::Add to find the correct string to look for globbing:
+   // - If the extension ".root" is present in the file name, pass along the basename.
+   // - If not, use the "?" token to delimit the part of the string which represents the basename.
+   // - Otherwise, pass the full filename.
+   auto &&baseNameAndQuery = [&fileNameGlob]() {
+      constexpr std::string_view delim{".root"};
+      if (auto &&it = std::find_end(fileNameGlob.begin(), fileNameGlob.end(), delim.begin(), delim.end());
+          it != fileNameGlob.end()) {
+         auto &&distanceToEndOfDelim = std::distance(fileNameGlob.begin(), it + delim.length());
+         return std::make_pair(fileNameGlob.substr(0, distanceToEndOfDelim), fileNameGlob.substr(distanceToEndOfDelim));
+      } else if (auto &&lastQuestionMark = fileNameGlob.find_last_of('?'); lastQuestionMark != std::string_view::npos)
+         return std::make_pair(fileNameGlob.substr(0, lastQuestionMark), fileNameGlob.substr(lastQuestionMark));
+      else
+         return std::make_pair(fileNameGlob, std::string_view{});
+   }();
+   // Captured structured bindings variable are only valid since C++20
+   auto &&baseName = baseNameAndQuery.first;
+   auto &&query = baseNameAndQuery.second;
+
+   std::string fileToOpen{fileNameGlob};
+   if (baseName.find_first_of("[]*?") != std::string_view::npos) { // Wildcards accepted by TChain::Add
+      const auto expanded = ROOT::Internal::TreeUtils::ExpandGlob(std::string{baseName});
+      if (expanded.empty())
+         throw std::invalid_argument{"RDataFrame: The glob expression '" + std::string{baseName} +
+                                     "' did not match any files."};
+
+      fileToOpen = expanded.front() + std::string{query};
+   }
+
+   ::TDirectory::TContext ctxt; // Avoid changing gDirectory;
+   std::unique_ptr<TFile> inFile{TFile::Open(fileToOpen.c_str(), "READ_WITHOUT_GLOBALREGISTRATION")};
+   if (!inFile || inFile->IsZombie())
+      throw std::invalid_argument("RDataFrame: could not open file \"" + fileToOpen + "\".");
+
+   return inFile;
+}
+
+// These are three functions that release and take back the GIL (see SetEventLoopHooks());
+// they stay null in C++ programs.
+//
+// who owns what:
+// - these pointers are shared by the whole process and only the Python bindings write them, always with the same three
+//   functions of the Python C API, so every thread sees the same values
+// - whether a thread holds the GIL is not stored here, it's kept separately for each thread
+// - what gRelease returns is kept in REventLoopHooksRAII as a local variable of Run() and RunGraphs(), each call has
+//   its own so threads can't overwrite each other's
+//
+// gIsHeld only answers for the thread that calls it, and only one thread can hold the GIL at a time
+// so a thread only releases the GIL if it holds it, and takes it back itself when it is done;
+// a C++ thread that never held the GIL gets "no" to the check and does nothing
+//
+// limits: once a sub-interpreter is created gIsHeld says "yes" on every
+// thread, an event loop on a C++ thread then calls gRelease without the GIL and crashes
+// (see https://github.com/python/cpython/issues/59956)
+namespace {
+int (*gIsHeld)() = nullptr;
+void *(*gRelease)() = nullptr;
+void (*gRestore)(void *) = nullptr;
+} // namespace
+
+void ROOT::Internal::RDF::SetEventLoopHooks(int (*isHeld)(), void *(*release)(), void (*restore)(void *))
+{
+   gIsHeld = isHeld;
+   gRelease = release;
+   gRestore = restore;
+}
+
+ROOT::Internal::RDF::REventLoopHooksRAII::REventLoopHooksRAII()
+{
+   if (gIsHeld && gIsHeld())
+      fState = gRelease();
+}
+
+ROOT::Internal::RDF::REventLoopHooksRAII::~REventLoopHooksRAII()
+{
+   if (fState)
+      gRestore(fState);
+}
 
 namespace ROOT {
 namespace Detail {
@@ -356,18 +343,6 @@ struct RCallCleanUpTask {
 } // namespace RDF
 } // namespace Detail
 } // namespace ROOT
-
-///////////////////////////////////////////////////////////////////////////////
-/// Get all the branches names, including the ones of the friend trees
-ColumnNames_t ROOT::Internal::RDF::GetBranchNames(TTree &t, bool allowDuplicates)
-{
-   std::set<std::string> bNamesSet;
-   ColumnNames_t bNames;
-   std::set<TTree *> analysedTrees;
-   std::string emptyFrName = "";
-   GetBranchNamesImpl(t, bNamesSet, bNames, analysedTrees, emptyFrName, allowDuplicates);
-   return bNames;
-}
 
 ROOT::Detail::RDF::RLoopManager::RLoopManager(const ROOT::Detail::RDF::ColumnNames_t &defaultColumns)
    : fDefaultColumns(defaultColumns),
@@ -422,7 +397,6 @@ RLoopManager::RLoopManager(ROOT::RDF::Experimental::RDatasetSpec &&spec)
    ChangeSpec(std::move(spec));
 }
 
-#ifdef R__UNIX
 namespace {
 std::optional<std::string> GetRedirectedSampleId(std::string_view path, std::string_view datasetName)
 {
@@ -430,29 +404,14 @@ std::optional<std::string> GetRedirectedSampleId(std::string_view path, std::str
    // If so, we create a redirected sample ID with the full xroot URL.
    TString expandedUrl(path.data());
    gSystem->ExpandPathName(expandedUrl);
-   if (gEnv->GetValue("TFile.CrossProtocolRedirects", 1) == 1) {
-      TUrl fileurl(expandedUrl, /* default is file */ kTRUE);
-      if (strcmp(fileurl.GetProtocol(), "file") == 0) {
-         ssize_t len = getxattr(fileurl.GetFile(), "eos.url.xroot", nullptr, 0);
-         if (len > 0) {
-            std::string xurl(len, 0);
-            std::string fileNameFromUrl{fileurl.GetFile()};
-            if (getxattr(fileNameFromUrl.c_str(), "eos.url.xroot", &xurl[0], len) == len) {
-               // Sometimes the `getxattr` call may return an invalid URL due
-               // to the POSIX attribute not being yet completely filled by EOS.
-               if (auto baseName = fileNameFromUrl.substr(fileNameFromUrl.find_last_of("/") + 1);
-                   std::equal(baseName.crbegin(), baseName.crend(), xurl.crbegin())) {
-                  return xurl + '/' + datasetName.data();
-               }
-            }
-         }
-      }
+   TUrl fileurl(expandedUrl, /* default is file */ kTRUE);
+   if (strcmp(fileurl.GetProtocol(), "file") == 0) {
+      if (auto xurl = ROOT::Internal::GetEOSRedirectedXRootURL(fileurl.GetFile()))
+         return *xurl + '/' + datasetName.data();
    }
-
    return std::nullopt;
 }
 } // namespace
-#endif
 
 /**
  * @brief Changes the internal TTree held by the RLoopManager.
@@ -469,6 +428,11 @@ std::optional<std::string> GetRedirectedSampleId(std::string_view path, std::str
  */
 void RLoopManager::ChangeSpec(ROOT::RDF::Experimental::RDatasetSpec &&spec)
 {
+   auto filesVec = spec.GetFileNameGlobs();
+   auto inFile = OpenFileWithSanityChecks(
+      filesVec[0]); // we only need the first file, we assume all files are either TTree or RNTuple
+   auto datasetName = spec.GetTreeNames();
+
    // Change the range of entries to be processed
    fBeginEntry = spec.GetEntryRangeBegin();
    fEndEntry = spec.GetEntryRangeEnd();
@@ -477,33 +441,74 @@ void RLoopManager::ChangeSpec(ROOT::RDF::Experimental::RDatasetSpec &&spec)
    fSamples = spec.MoveOutSamples();
    fSampleMap.clear();
 
-   // Create the internal main chain
-   auto chain = ROOT::Internal::TreeUtils::MakeChainForMT();
-   for (auto &sample : fSamples) {
-      const auto &trees = sample.GetTreeNames();
-      const auto &files = sample.GetFileNameGlobs();
-      for (std::size_t i = 0ul; i < files.size(); ++i) {
-         // We need to use `<filename>?#<treename>` as an argument to TChain::Add
-         // (see https://github.com/root-project/root/pull/8820 for why)
-         const auto fullpath = files[i] + "?#" + trees[i];
-         chain->Add(fullpath.c_str());
-         // ...but instead we use `<filename>/<treename>` as a sample ID (cannot
-         // change this easily because of backward compatibility: the sample ID
-         // is exposed to users via RSampleInfo and DefinePerSample).
-         const auto sampleId = files[i] + '/' + trees[i];
-         fSampleMap.insert({sampleId, &sample});
-#ifdef R__UNIX
-         // Also add redirected EOS xroot URL when available
-         if (auto redirectedSampleId = GetRedirectedSampleId(files[i], trees[i]))
-            fSampleMap.insert({redirectedSampleId.value(), &sample});
-#endif
+   const bool isTTree = IsObjectInDir<TTree>(datasetName[0], *inFile);
+   const bool isRNTuple = IsObjectInDir<ROOT::RNTuple>(datasetName[0], *inFile);
+
+   if (isTTree || isRNTuple) {
+
+      if (isTTree) {
+         // Create the internal main chain
+         auto chain = ROOT::Internal::TreeUtils::MakeChainForMT();
+         for (auto &sample : fSamples) {
+            const auto &trees = sample.GetTreeNames();
+            const auto &files = sample.GetFileNameGlobs();
+            for (std::size_t i = 0ul; i < files.size(); ++i) {
+               // We need to use `<filename>?#<treename>` as an argument to TChain::Add
+               // (see https://github.com/root-project/root/pull/8820 for why)
+               const auto fullpath = files[i] + "?#" + trees[i];
+               chain->Add(fullpath.c_str());
+               // ...but instead we use `<filename>/<treename>` as a sample ID (cannot
+               // change this easily because of backward compatibility: the sample ID
+               // is exposed to users via RSampleInfo and DefinePerSample).
+               const auto sampleId = files[i] + '/' + trees[i];
+               fSampleMap.insert({sampleId, &sample});
+
+               // Also add redirected EOS xroot URL when available
+               if (auto redirectedSampleId = GetRedirectedSampleId(files[i], trees[i]))
+                  fSampleMap.insert({redirectedSampleId.value(), &sample});
+            }
+         }
+         fDataSource = std::make_unique<ROOT::Internal::RDF::RTTreeDS>(std::move(chain), spec.GetFriendInfo());
+      } else if (isRNTuple) {
+
+         std::vector<std::string> fileNames;
+         std::set<std::string> rntupleNames;
+
+         for (auto &sample : fSamples) {
+            const auto &trees = sample.GetTreeNames();
+            const auto &files = sample.GetFileNameGlobs();
+            for (std::size_t i = 0ul; i < files.size(); ++i) {
+               const auto sampleId = files[i] + '/' + trees[i];
+               fSampleMap.insert({sampleId, &sample});
+               fileNames.push_back(files[i]);
+               rntupleNames.insert(trees[i]);
+
+               // Also add redirected EOS xroot URL when available
+               if (auto redirectedSampleId = GetRedirectedSampleId(files[i], trees[i]))
+                  fSampleMap.insert({redirectedSampleId.value(), &sample});
+            }
+         }
+
+         if (rntupleNames.size() == 1) {
+            fDataSource = std::make_unique<ROOT::RDF::RNTupleDS>(*rntupleNames.begin(), fileNames);
+
+         } else {
+            throw std::runtime_error(
+               "More than one RNTuple name was found, please make sure to use RNTuples with the same name.");
+         }
       }
-   }
-   fDataSource = std::make_unique<ROOT::Internal::RDF::RTTreeDS>(std::move(chain), spec.GetFriendInfo());
-   fDataSource->SetNSlots(fNSlots);
-   for (unsigned int slot{}; slot < fNSlots; slot++) {
-      for (auto &v : fDatasetColumnReaders[slot])
-         v.second.reset();
+
+      fDataSource->SetNSlots(fNSlots);
+
+      for (unsigned int slot{}; slot < fNSlots; slot++) {
+         for (auto &v : fDatasetColumnReaders[slot])
+            v.second.reset();
+      }
+   } else {
+      std::string errMsg =
+         IsObjectInDir<void>(datasetName[0].data(), *inFile) ? "unsupported data format for" : "cannot find";
+      throw std::invalid_argument("RDataFrame: " + errMsg + " dataset \"" + std::string(datasetName[0]) + "\" in file \"" +
+                                  inFile->GetName() + "\".");
    }
 }
 
@@ -511,7 +516,7 @@ void RLoopManager::ChangeSpec(ROOT::RDF::Experimental::RDatasetSpec &&spec)
 void RLoopManager::RunEmptySourceMT()
 {
 #ifdef R__USE_IMT
-   ROOT::Internal::RSlotStack slotStack(fNSlots);
+   std::shared_ptr<ROOT::Internal::RSlotStack> slotStack = SlotStack();
    // Working with an empty tree.
    // Evenly partition the entries according to fNSlots. Produce around 2 tasks per slot.
    const auto nEmptyEntries = GetNEmptyEntries();
@@ -531,7 +536,7 @@ void RLoopManager::RunEmptySourceMT()
 
    // Each task will generate a subrange of entries
    auto genFunction = [this, &slotStack](const std::pair<ULong64_t, ULong64_t> &range) {
-      ROOT::Internal::RSlotStackRAII slotRAII(slotStack);
+      ROOT::Internal::RSlotStackRAII slotRAII(*slotStack);
       auto slot = slotRAII.fSlot;
       RCallCleanUpTask cleanup(*this, slot);
       InitNodeSlots(nullptr, slot);
@@ -573,6 +578,7 @@ void RLoopManager::RunEmptySource()
    }
 }
 
+#ifdef R__USE_IMT
 namespace {
 /// Return true on succesful entry read.
 ///
@@ -597,110 +603,7 @@ bool validTTreeReaderRead(TTreeReader &treeReader)
    }
 }
 } // namespace
-
-/// Run event loop over one or multiple ROOT files, in parallel.
-void RLoopManager::RunTreeProcessorMT()
-{
-#ifdef R__USE_IMT
-   if (fEndEntry == fBeginEntry) // empty range => no work needed
-      return;
-   ROOT::Internal::RSlotStack slotStack(fNSlots);
-   const auto &entryList = fTree->GetEntryList() ? *fTree->GetEntryList() : TEntryList();
-   auto tp =
-      (fBeginEntry != 0 || fEndEntry != std::numeric_limits<Long64_t>::max())
-         ? std::make_unique<ROOT::TTreeProcessorMT>(*fTree, fNSlots, std::make_pair(fBeginEntry, fEndEntry),
-                                                    fSuppressErrorsForMissingBranches)
-         : std::make_unique<ROOT::TTreeProcessorMT>(*fTree, entryList, fNSlots, fSuppressErrorsForMissingBranches);
-
-   std::atomic<ULong64_t> entryCount(0ull);
-
-   tp->Process([this, &slotStack, &entryCount](TTreeReader &r) -> void {
-      ROOT::Internal::RSlotStackRAII slotRAII(slotStack);
-      auto slot = slotRAII.fSlot;
-      RCallCleanUpTask cleanup(*this, slot, &r);
-      InitNodeSlots(&r, slot);
-      R__LOG_DEBUG(0, RDFLogChannel()) << LogRangeProcessing(TreeDatasetLogInfo(r, slot));
-      const auto entryRange = r.GetEntriesRange(); // we trust TTreeProcessorMT to call SetEntriesRange
-      const auto nEntries = entryRange.second - entryRange.first;
-      auto count = entryCount.fetch_add(nEntries);
-      try {
-         // recursive call to check filters and conditionally execute actions
-         while (validTTreeReaderRead(r)) {
-            if (fNewSampleNotifier.CheckFlag(slot)) {
-               UpdateSampleInfo(slot, r);
-            }
-            RunAndCheckFilters(slot, count++);
-         }
-      } catch (...) {
-         std::cerr << "RDataFrame::Run: event loop was interrupted\n";
-         throw;
-      }
-      // fNStopsReceived < fNChildren is always true at the moment as we don't support event loop early quitting in
-      // multi-thread runs, but it costs nothing to be safe and future-proof in case we add support for that later.
-      if (r.GetEntryStatus() != TTreeReader::kEntryBeyondEnd && fNStopsReceived < fNChildren) {
-         // something went wrong in the TTreeReader event loop
-         throw std::runtime_error("An error was encountered while processing the data. TTreeReader status code is: " +
-                                  std::to_string(r.GetEntryStatus()));
-      }
-   });
-
-   auto &&processedEntries = entryCount.load();
-   if (fEndEntry != std::numeric_limits<Long64_t>::max() &&
-       static_cast<ULong64_t>(fEndEntry - fBeginEntry) > processedEntries) {
-      Warning("RDataFrame::Run",
-              "RDataFrame stopped processing after %lld entries, whereas an entry range (begin=%lld,end=%lld) was "
-              "requested. Consider adjusting the end value of the entry range to a maximum of %lld.",
-              processedEntries, fBeginEntry, fEndEntry, fBeginEntry + processedEntries);
-   }
-#endif // no-op otherwise (will not be called)
-}
-
-/// Run event loop over one or multiple ROOT files, in sequence.
-void RLoopManager::RunTreeReader()
-{
-   TTreeReader r(fTree.get(), fTree->GetEntryList(), /*warnAboutLongerFriends*/ true,
-                 fSuppressErrorsForMissingBranches);
-   if (0 == fTree->GetEntriesFast() || fBeginEntry == fEndEntry)
-      return;
-   // Apply the range if there is any
-   // In case of a chain with a total of N entries, calling SetEntriesRange(N + 1, ...) does not error out
-   // This is a bug, reported here: https://github.com/root-project/root/issues/10774
-   if (fBeginEntry != 0 || fEndEntry != std::numeric_limits<Long64_t>::max())
-      if (r.SetEntriesRange(fBeginEntry, fEndEntry) != TTreeReader::kEntryValid)
-         throw std::logic_error("Something went wrong in initializing the TTreeReader.");
-
-   RCallCleanUpTask cleanup(*this, 0u, &r);
-   InitNodeSlots(&r, 0);
-   R__LOG_DEBUG(0, RDFLogChannel()) << LogRangeProcessing(TreeDatasetLogInfo(r, 0u));
-
-   // recursive call to check filters and conditionally execute actions
-   // in the non-MT case processing can be stopped early by ranges, hence the check on fNStopsReceived
-   Long64_t processedEntries{};
-   try {
-      while (validTTreeReaderRead(r) && fNStopsReceived < fNChildren) {
-         if (fNewSampleNotifier.CheckFlag(0)) {
-            UpdateSampleInfo(/*slot*/0, r);
-         }
-         RunAndCheckFilters(0, r.GetCurrentEntry());
-         processedEntries++;
-      }
-   } catch (...) {
-      std::cerr << "RDataFrame::Run: event loop was interrupted\n";
-      throw;
-   }
-   if (r.GetEntryStatus() != TTreeReader::kEntryBeyondEnd && fNStopsReceived < fNChildren) {
-      // something went wrong in the TTreeReader event loop
-      throw std::runtime_error("An error was encountered while processing the data. TTreeReader status code is: " +
-                               std::to_string(r.GetEntryStatus()));
-   }
-
-   if (fEndEntry != std::numeric_limits<Long64_t>::max() && (fEndEntry - fBeginEntry) > processedEntries) {
-      Warning("RDataFrame::Run",
-              "RDataFrame stopped processing after %lld entries, whereas an entry range (begin=%lld,end=%lld) was "
-              "requested. Consider adjusting the end value of the entry range to a maximum of %lld.",
-              processedEntries, fBeginEntry, fEndEntry, fBeginEntry + processedEntries);
-   }
-}
+#endif
 
 namespace {
 struct DSRunRAII {
@@ -753,8 +656,10 @@ void RLoopManager::RunDataSource()
       ROOT::Internal::RDF::RDSRangeRAII __{*this, 0u, 0ull};
 
       ranges = fDataSource->GetEntryRanges();
+      if (ranges.empty())
+         break;
 
-      fSampleInfos[0] = ROOT::Internal::RDF::CreateSampleInfo(*fDataSource, fSampleMap);
+      fSampleInfos[0] = ROOT::Internal::RDF::CreateSampleInfo(*fDataSource, /*slot*/ 0, fSampleMap);
 
       try {
          for (const auto &range : ranges) {
@@ -885,12 +790,30 @@ void RLoopManager::UpdateSampleInfo(unsigned int slot, TTreeReader &r) {
    // If the tree is stored in a subdirectory, treename will be the full path to it starting with the root directory '/'
    const std::string &id = fname + (treename.rfind('/', 0) == 0 ? "" : "/") + treename;
    if (fSampleMap.empty()) {
-      fSampleInfos[slot] = RSampleInfo(id, range);
+      fSampleInfos[slot] = RSampleInfo(id, range, nullptr, tree->GetEntries());
    } else {
       if (fSampleMap.find(id) == fSampleMap.end())
          throw std::runtime_error("Full sample identifier '" + id + "' cannot be found in the available samples.");
-      fSampleInfos[slot] = RSampleInfo(id, range, fSampleMap[id]);
+      fSampleInfos[slot] = RSampleInfo(id, range, fSampleMap[id], tree->GetEntries());
    }
+}
+
+/// Create a slot stack with the desired number of slots or reuse a shared instance.
+/// When a LoopManager runs in isolation, it will create its own slot stack from the
+/// number of slots. When it runs as part of RunGraphs(), each loop manager will be
+/// assigned a shared slot stack, so dataframe helpers can be shared in a thread-safe
+/// manner.
+std::shared_ptr<ROOT::Internal::RSlotStack> RLoopManager::SlotStack() const
+{
+#ifdef R__USE_IMT
+   if (auto shared = fSlotStack.lock(); shared) {
+      return shared;
+   } else {
+      return std::make_shared<ROOT::Internal::RSlotStack>(fNSlots);
+   }
+#else
+   return nullptr;
+#endif
 }
 
 /// Initialize all nodes of the functional graph before running the event loop.
@@ -956,26 +879,62 @@ void RLoopManager::CleanUpTask(TTreeReader *r, unsigned int slot)
 /// This method also clears the contents of GetCodeToJit().
 void RLoopManager::Jit()
 {
-   {
-      R__READ_LOCKGUARD(ROOT::gCoreMutex);
-      if (GetCodeToJit().empty()) {
-         R__LOG_INFO(RDFLogChannel()) << "Nothing to jit and execute.";
-         return;
-      }
+   R__READ_LOCKGUARD(ROOT::gCoreMutex);
+   if (GetCodeToJit().empty() && GetCodeToDeclare().empty()) {
+      RunDeferredCalls();
+      R__LOG_INFO(RDFLogChannel()) << "Nothing to jit and execute.";
+      return;
    }
 
-   const std::string code = []() {
-      R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
-      return std::move(GetCodeToJit());
-   }();
+   R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
+   // Check again if another thread has already cleared the global string
+   // with the code to JIT. Without this check, we could end up calling
+   // InterpreterCalc with an empty string, which would raise an exception.
+   if (GetCodeToJit().empty() && GetCodeToDeclare().empty()) {
+      RunDeferredCalls();
+      R__LOG_INFO(RDFLogChannel()) << "Nothing to jit and execute.";
+      return;
+   }
+   const std::string codeToDeclare = std::move(GetCodeToDeclare());
+   const std::string code = std::move(GetCodeToJit());
 
    TStopwatch s;
    s.Start();
-   RDFInternal::InterpreterCalc(code, "RLoopManager::Run");
+   if (!codeToDeclare.empty()) {
+      DeclareAndRetrieveDeferredJitCalls(codeToDeclare);
+   }
+   if (!code.empty()) {
+      RDFInternal::InterpreterCalc(code, "RLoopManager::Run");
+   }
    s.Stop();
    R__LOG_INFO(RDFLogChannel()) << "Just-in-time compilation phase completed"
                                 << (s.RealTime() > 1e-3 ? " in " + std::to_string(s.RealTime()) + " seconds."
                                                         : " in less than 1ms.");
+
+   RunDeferredCalls();
+}
+
+void RLoopManager::RunDeferredCalls()
+{
+   if (!fJitHelperCalls.empty()) {
+      // funcMap is not thread-safe
+      R__READ_LOCKGUARD(ROOT::gCoreMutex);
+      TStopwatch s;
+      s.Start();
+      const auto &funcMap = GetJitHelperFuncMap();
+      for (auto &call : fJitHelperCalls) {
+         funcMap.at(call.fFunctionId)(call.fColNames, *call.fColRegister, *this, call.fJittedNode.get(),
+                                      &call.fExtraArgs);
+      }
+      s.Stop();
+      const auto realTime = s.RealTime();
+      R__LOG_INFO(RDFLogChannel()) << fJitHelperCalls.size() << " deferred calls completed"
+                                   << (realTime > 1e-3 ? " in " + std::to_string(realTime) + " seconds."
+                                                       : " in less than 1ms.");
+      // Promoting to write lock to clear the vector
+      R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
+      fJitHelperCalls.clear();
+   }
 }
 
 /// Trigger counting of number of children nodes for each node of the functional graph.
@@ -1007,6 +966,10 @@ void RLoopManager::Run(bool jit)
    if (jit)
       Jit();
 
+   // Called here since in a RunGraphs run, multiple RLoopManager runs could be
+   // triggered from different threads.
+   RunDeferredCalls();
+
    InitNodes();
 
    // Exceptions can occur during the event loop. In order to ensure proper cleanup of nodes
@@ -1022,6 +985,9 @@ void RLoopManager::Run(bool jit)
 
    NodesCleanerRAII runKeeper(*this);
 
+   // If called from Python, release the GIL until this function returns: other threads need it to run Python code
+   RDFInternal::REventLoopHooksRAII eventLoopHooks;
+
    TStopwatch s;
    s.Start();
 
@@ -1030,10 +996,8 @@ void RLoopManager::Run(bool jit)
       throw std::runtime_error("RDataFrame: executing the computation graph without a data source, aborting.");
       break;
    case ELoopType::kNoFilesMT: RunEmptySourceMT(); break;
-   case ELoopType::kROOTFilesMT: RunTreeProcessorMT(); break;
    case ELoopType::kDataSourceMT: RunDataSourceMT(); break;
    case ELoopType::kNoFiles: RunEmptySource(); break;
-   case ELoopType::kROOTFiles: RunTreeReader(); break;
    case ELoopType::kDataSource: RunDataSource(); break;
    }
    s.Stop();
@@ -1048,11 +1012,6 @@ void RLoopManager::Run(bool jit)
 const ColumnNames_t &RLoopManager::GetDefaultColumnNames() const
 {
    return fDefaultColumns;
-}
-
-TTree *RLoopManager::GetTree() const
-{
-   return fTree.get();
 }
 
 void RLoopManager::Register(RDFInternal::RActionBase *actionPtr)
@@ -1127,19 +1086,44 @@ void RLoopManager::Report(ROOT::RDF::RCutFlowReport &rep) const
       fPtr->FillReport(rep);
 }
 
-void RLoopManager::SetTree(std::shared_ptr<TTree> tree)
-{
-   fTree = std::move(tree);
-
-   TChain *ch = nullptr;
-   if ((ch = dynamic_cast<TChain *>(fTree.get())))
-      fNoCleanupNotifier.RegisterChain(*ch);
-}
-
 void RLoopManager::ToJitExec(const std::string &code) const
 {
    R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
    GetCodeToJit().append(code);
+}
+
+void RLoopManager::RegisterJitHelperCall(const std::string &funcBody,
+                                         std::unique_ptr<ROOT::Internal::RDF::RColumnRegister> colRegister,
+                                         const std::vector<std::string> &colNames, std::shared_ptr<void> jittedNode,
+                                         std::shared_ptr<void> argument)
+{
+   auto &funcBodyToFuncIdMap = GetJitFuncBodyToFuncIdMap();
+   {
+      R__READ_LOCKGUARD(ROOT::gCoreMutex);
+      auto match = funcBodyToFuncIdMap.find(fStringHasher(funcBody));
+      if (match != funcBodyToFuncIdMap.end()) {
+         R__WRITE_LOCKGUARD(ROOT::gCoreMutex); // modifying fJitHelperCalls
+         std::string funcName = "jitNodeRegistrator_" + std::to_string(match->second);
+         R__LOG_DEBUG(0, RDFLogChannel()) << "JIT helper " << funcName << " was already registered.";
+         fJitHelperCalls.emplace_back(match->second, std::move(colRegister), colNames, jittedNode, argument);
+         return;
+      }
+   }
+
+   {
+      // Register lazily a JIT helper
+      R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
+      auto registratorId = funcBodyToFuncIdMap.size();
+      std::string funcName = "jitNodeRegistrator_" + std::to_string(registratorId);
+      [[maybe_unused]] auto res = funcBodyToFuncIdMap.insert({fStringHasher(funcBody), registratorId});
+      assert(res.second);
+
+      std::string toDeclare = "namespace R_rdf {\n  void " + funcName + funcBody + "\n}\n";
+      R__LOG_DEBUG(0, RDFLogChannel()) << "Registering deferred JIT helper:\n" << toDeclare;
+
+      GetCodeToDeclare().append(toDeclare);
+      fJitHelperCalls.emplace_back(registratorId, std::move(colRegister), colNames, jittedNode, argument);
+   }
 }
 
 void RLoopManager::RegisterCallback(ULong64_t everyNEvents, std::function<void(unsigned int)> &&f)
@@ -1187,10 +1171,6 @@ std::shared_ptr<ROOT::Internal::RDF::GraphDrawing::GraphNode> RLoopManager::GetG
    std::string name;
    if (fDataSource) {
       name = fDataSource->GetLabel();
-   } else if (fTree) {
-      name = fTree->GetName();
-      if (name.empty())
-         name = fTree->ClassName();
    } else {
       name = "Empty source\\nEntries: " + std::to_string(GetNEmptyEntries());
    }
@@ -1198,20 +1178,6 @@ std::shared_ptr<ROOT::Internal::RDF::GraphDrawing::GraphNode> RLoopManager::GetG
       name, visitedMap.size(), ROOT::Internal::RDF::GraphDrawing::ENodeType::kRoot);
    visitedMap[(void *)this] = thisNode;
    return thisNode;
-}
-
-////////////////////////////////////////////////////////////////////////////
-/// Return all valid TTree::Branch names (caching results for subsequent calls).
-/// Never use fBranchNames directy, always request it through this method.
-const ColumnNames_t &RLoopManager::GetBranchNames()
-{
-   if (fValidBranchNames.empty() && fTree) {
-      fValidBranchNames = RDFInternal::GetBranchNames(*fTree, /*allowRepetitions=*/true);
-   }
-   if (fValidBranchNames.empty() && fDataSource) {
-      fValidBranchNames = fDataSource->GetColumnNames();
-   }
-   return fValidBranchNames;
 }
 
 /// Return true if AddDataSourceColumnReaders was called for column name col.
@@ -1236,22 +1202,6 @@ void RLoopManager::AddDataSourceColumnReaders(std::string_view col,
    for (auto slot = 0u; slot < fNSlots; ++slot) {
       fDatasetColumnReaders[slot][key] = std::move(readers[slot]);
    }
-}
-
-// Differently from AddDataSourceColumnReaders, this can be called from multiple threads concurrently
-/// \brief Register a new RTreeColumnReader with this RLoopManager.
-/// \return A shared pointer to the inserted column reader.
-RColumnReaderBase *RLoopManager::AddTreeColumnReader(unsigned int slot, std::string_view col,
-                                                     std::unique_ptr<RColumnReaderBase> &&reader,
-                                                     const std::type_info &ti)
-{
-   auto &readers = fDatasetColumnReaders[slot];
-   const auto key = MakeDatasetColReadersKey(col, ti);
-   // if a reader for this column and this slot was already there, we are doing something wrong
-   assert(readers.find(key) == readers.end() || readers[key] == nullptr);
-   auto *rptr = reader.get();
-   readers[key] = std::move(reader);
-   return rptr;
 }
 
 RColumnReaderBase *RLoopManager::AddDataSourceColumnReader(unsigned int slot, std::string_view col,
@@ -1300,51 +1250,6 @@ void ROOT::Detail::RDF::RLoopManager::SetTTreeLifeline(std::any lifeline)
    fTTreeLifeline = std::move(lifeline);
 }
 
-/**
- * \brief Helper function to open a file (or the first file from a glob).
- * This function is used at construction time of an RDataFrame, to check the
- * concrete type of the dataset stored inside the file.
- */
-std::unique_ptr<TFile> OpenFileWithSanityChecks(std::string_view fileNameGlob)
-{
-   // Follow same logic in TChain::Add to find the correct string to look for globbing:
-   // - If the extension ".root" is present in the file name, pass along the basename.
-   // - If not, use the "?" token to delimit the part of the string which represents the basename.
-   // - Otherwise, pass the full filename.
-   auto &&baseNameAndQuery = [&fileNameGlob]() {
-      constexpr std::string_view delim{".root"};
-      if (auto &&it = std::find_end(fileNameGlob.begin(), fileNameGlob.end(), delim.begin(), delim.end());
-          it != fileNameGlob.end()) {
-         auto &&distanceToEndOfDelim = std::distance(fileNameGlob.begin(), it + delim.length());
-         return std::make_pair(fileNameGlob.substr(0, distanceToEndOfDelim), fileNameGlob.substr(distanceToEndOfDelim));
-      } else if (auto &&lastQuestionMark = fileNameGlob.find_last_of('?'); lastQuestionMark != std::string_view::npos)
-         return std::make_pair(fileNameGlob.substr(0, lastQuestionMark), fileNameGlob.substr(lastQuestionMark));
-      else
-         return std::make_pair(fileNameGlob, std::string_view{});
-   }();
-   // Captured structured bindings variable are only valid since C++20
-   auto &&baseName = baseNameAndQuery.first;
-   auto &&query = baseNameAndQuery.second;
-
-   const auto nameHasWildcard = [&baseName]() {
-      constexpr std::array<char, 4> wildCards{'[', ']', '*', '?'}; // Wildcards accepted by TChain::Add
-      return std::any_of(wildCards.begin(), wildCards.end(),
-                         [&baseName](auto &&wc) { return baseName.find(wc) != std::string_view::npos; });
-   }();
-
-   // Open first file in case of glob, suppose all files in the glob use the same data format
-   std::string fileToOpen{nameHasWildcard
-                             ? ROOT::Internal::TreeUtils::ExpandGlob(std::string{baseName})[0] + std::string{query}
-                             : fileNameGlob};
-
-   ::TDirectory::TContext ctxt; // Avoid changing gDirectory;
-   std::unique_ptr<TFile> inFile{TFile::Open(fileToOpen.c_str(), "READ_WITHOUT_GLOBALREGISTRATION")};
-   if (!inFile || inFile->IsZombie())
-      throw std::invalid_argument("RDataFrame: could not open file \"" + fileToOpen + "\".");
-
-   return inFile;
-}
-
 std::shared_ptr<ROOT::Detail::RDF::RLoopManager>
 ROOT::Detail::RDF::CreateLMFromTTree(std::string_view datasetName, std::string_view fileNameGlob,
                                      const ROOT::RDF::ColumnNames_t &defaultColumns, bool checkFile)
@@ -1378,12 +1283,11 @@ ROOT::Detail::RDF::CreateLMFromTTree(std::string_view datasetName, const std::ve
    return lm;
 }
 
-#ifdef R__HAS_ROOT7
 std::shared_ptr<ROOT::Detail::RDF::RLoopManager>
 ROOT::Detail::RDF::CreateLMFromRNTuple(std::string_view datasetName, std::string_view fileNameGlob,
                                        const ROOT::RDF::ColumnNames_t &defaultColumns)
 {
-   auto dataSource = std::make_unique<ROOT::Experimental::RNTupleDS>(datasetName, fileNameGlob);
+   auto dataSource = std::make_unique<ROOT::RDF::RNTupleDS>(datasetName, fileNameGlob);
    auto lm = std::make_shared<ROOT::Detail::RDF::RLoopManager>(std::move(dataSource), defaultColumns);
    return lm;
 }
@@ -1392,7 +1296,7 @@ std::shared_ptr<ROOT::Detail::RDF::RLoopManager>
 ROOT::Detail::RDF::CreateLMFromRNTuple(std::string_view datasetName, const std::vector<std::string> &fileNameGlobs,
                                        const ROOT::RDF::ColumnNames_t &defaultColumns)
 {
-   auto dataSource = std::make_unique<ROOT::Experimental::RNTupleDS>(datasetName, fileNameGlobs);
+   auto dataSource = std::make_unique<ROOT::RDF::RNTupleDS>(datasetName, fileNameGlobs);
    auto lm = std::make_shared<ROOT::Detail::RDF::RLoopManager>(std::move(dataSource), defaultColumns);
    return lm;
 }
@@ -1404,14 +1308,16 @@ ROOT::Detail::RDF::CreateLMFromFile(std::string_view datasetName, std::string_vi
 
    auto inFile = OpenFileWithSanityChecks(fileNameGlob);
 
-   if (inFile->Get<TTree>(datasetName.data())) {
+   if (IsObjectInDir<TTree>(datasetName, *inFile)) {
       return CreateLMFromTTree(datasetName, fileNameGlob, defaultColumns, /*checkFile=*/false);
-   } else if (inFile->Get<ROOT::RNTuple>(datasetName.data())) {
+   } else if (IsObjectInDir<ROOT::RNTuple>(datasetName, *inFile)) {
       return CreateLMFromRNTuple(datasetName, fileNameGlob, defaultColumns);
    }
 
-   throw std::invalid_argument("RDataFrame: unsupported data format for dataset \"" + std::string(datasetName) +
-                               "\" in file \"" + inFile->GetName() + "\".");
+   std::string errMsg = IsObjectInDir<void>(datasetName, *inFile) ? "unsupported data format for" : "cannot find";
+
+   throw std::invalid_argument("RDataFrame: " + errMsg + " dataset \"" + std::string(datasetName) + "\" in file \"" +
+                               inFile->GetName() + "\".");
 }
 
 std::shared_ptr<ROOT::Detail::RDF::RLoopManager>
@@ -1424,16 +1330,17 @@ ROOT::Detail::RDF::CreateLMFromFile(std::string_view datasetName, const std::vec
 
    auto inFile = OpenFileWithSanityChecks(fileNameGlobs[0]);
 
-   if (inFile->Get<TTree>(datasetName.data())) {
+   if (IsObjectInDir<TTree>(datasetName, *inFile)) {
       return CreateLMFromTTree(datasetName, fileNameGlobs, defaultColumns, /*checkFile=*/false);
-   } else if (inFile->Get<ROOT::RNTuple>(datasetName.data())) {
+   } else if (IsObjectInDir<ROOT::RNTuple>(datasetName, *inFile)) {
       return CreateLMFromRNTuple(datasetName, fileNameGlobs, defaultColumns);
    }
 
-   throw std::invalid_argument("RDataFrame: unsupported data format for dataset \"" + std::string(datasetName) +
-                               "\" in file \"" + inFile->GetName() + "\".");
+   std::string errMsg = IsObjectInDir<void>(datasetName, *inFile) ? "unsupported data format for" : "cannot find";
+
+   throw std::invalid_argument("RDataFrame: " + errMsg + " dataset \"" + std::string(datasetName) + "\" in file \"" +
+                               inFile->GetName() + "\".");
 }
-#endif
 
 // outlined to pin virtual table
 ROOT::Detail::RDF::RLoopManager::~RLoopManager() = default;
@@ -1459,8 +1366,10 @@ void ROOT::Detail::RDF::RLoopManager::DataSourceThreadTask(const std::pair<ULong
    const auto nEntries = end - start;
    entryCount.fetch_add(nEntries);
 
-   RCallCleanUpTask cleanup(*this, slot);
    RDSRangeRAII _{*this, slot, start};
+   RCallCleanUpTask cleanup(*this, slot);
+
+   fSampleInfos[slot] = ROOT::Internal::RDF::CreateSampleInfo(*fDataSource, slot, fSampleMap);
 
    R__LOG_DEBUG(0, RDFLogChannel()) << LogRangeProcessing({fDataSource->GetLabel(), start, end, slot});
 
@@ -1474,11 +1383,44 @@ void ROOT::Detail::RDF::RLoopManager::DataSourceThreadTask(const std::pair<ULong
       std::cerr << "RDataFrame::Run: event loop was interrupted\n";
       throw;
    }
-   fDataSource->FinalizeSlot(slot);
 #else
    (void)entryRange;
    (void)slotStack;
    (void)entryCount;
+#endif
+}
+
+void ROOT::Detail::RDF::RLoopManager::RNTupleThreadTask(const std::pair<ULong64_t, ULong64_t> &entryRange,
+                                                        unsigned int slot, std::uint64_t columnReaderOffset)
+{
+#ifdef R__USE_IMT
+   // These are begin and end entries of the current cluster in the file currently opened by the thread who owns the
+   // slot, offset by a global atomic counter with the value passed via columnReaderOffset. The only reason we use it
+   // for the moment is to provide a seed for a unique rdfentry_ sequence in the current slot task.
+   const auto [begin, end] = entryRange;
+
+   RDSRangeRAII _{*this, slot, columnReaderOffset};
+   RCallCleanUpTask cleanup(*this, slot);
+
+   fSampleInfos[slot] = ROOT::Internal::RDF::CreateSampleInfo(*fDataSource, slot, fSampleMap);
+
+   R__LOG_DEBUG(0, RDFLogChannel()) << LogRangeProcessing(
+      {fDataSource->GetLabel(), begin - columnReaderOffset, end - columnReaderOffset, slot});
+
+   try {
+      for (auto entry = begin; entry < end; ++entry) {
+         if (fDataSource->SetEntry(slot, entry)) {
+            RunAndCheckFilters(slot, entry);
+         }
+      }
+   } catch (...) {
+      std::cerr << "RDataFrame::Run: event loop was interrupted\n";
+      throw;
+   }
+#else
+   (void)entryRange;
+   (void)slot;
+   (void)columnReaderOffset;
 #endif
 }
 
@@ -1523,4 +1465,24 @@ void ROOT::Detail::RDF::RLoopManager::TTreeThreadTask(TTreeReader &treeReader, R
    (void)slotStack;
    (void)entryCount;
 #endif
+}
+
+ROOT::Detail::RDF::RLoopManager::DeferredJitCall::DeferredJitCall(
+   ROOT::Detail::RDF::RLoopManager::DeferredJitCall &&) noexcept = default;
+
+ROOT::Detail::RDF::RLoopManager::DeferredJitCall &ROOT::Detail::RDF::RLoopManager::DeferredJitCall::operator=(
+   ROOT::Detail::RDF::RLoopManager::DeferredJitCall &&) noexcept = default;
+
+ROOT::Detail::RDF::RLoopManager::DeferredJitCall::~DeferredJitCall() = default;
+
+ROOT::Detail::RDF::RLoopManager::DeferredJitCall::DeferredJitCall(
+   std::size_t id, std::unique_ptr<ROOT::Internal::RDF::RColumnRegister> colRegisterPtr,
+   const std::vector<std::string> &colNamesArg, std::shared_ptr<void> jittedNode, std::shared_ptr<void> argPtr)
+   : fFunctionId(id),
+     fColRegister(std::move(colRegisterPtr)),
+     fColNames(colNamesArg),
+     fJittedNode(jittedNode),
+     fExtraArgs(argPtr)
+{
+   assert(fJittedNode != nullptr);
 }

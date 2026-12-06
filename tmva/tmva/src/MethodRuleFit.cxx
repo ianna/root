@@ -62,7 +62,6 @@ using std::min;
 
 REGISTER_METHOD(RuleFit)
 
-ClassImp(TMVA::MethodRuleFit);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// standard constructor
@@ -458,7 +457,6 @@ void TMVA::MethodRuleFit::Train( void )
    }
    fRuleFit.GetRuleEnsemblePtr()->ClearRuleMap();
    TMVA::DecisionTreeNode::SetIsTraining(false);
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

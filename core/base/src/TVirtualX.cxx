@@ -28,6 +28,11 @@ An instance of TVirtualX itself defines a batch interface to the graphics system
 
 #include "TVirtualX.h"
 #include "TString.h"
+#include "TPoint.h"
+#include "TColor.h"
+#include "TError.h"
+#include "TROOT.h"
+#include "TApplication.h"
 
 
 Atom_t    gWM_DELETE_WINDOW;
@@ -39,7 +44,6 @@ TVirtualX     *gGXBatch;  //Global pointer to batch graphics interface
 TVirtualX*   (*gPtr2VirtualX)() = nullptr; // returns pointer to global object
 
 
-ClassImp(TVirtualX);
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -322,6 +326,19 @@ void TVirtualX::DrawPolyLine(Int_t /*n*/, TPoint * /*xy*/)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Draws N segments between provided points
+///
+/// \param [in] n    number of segemtns
+/// \param [in] xy   list of points, size 2*n
+
+void TVirtualX::DrawLinesSegments(Int_t n, TPoint *xy)
+{
+   for(Int_t i = 0; i < 2*n; i += 2)
+      DrawPolyLine(2, &xy[i]);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
 /// Draws "n" markers with the current attributes at position [x,y].
 ///
 /// \param [in] n    number of markers to draw
@@ -363,6 +380,185 @@ void TVirtualX::DrawText(Int_t /*x*/, Int_t /*y*/, Float_t /*angle*/,
                          Float_t /*mgn*/, const wchar_t * /*text*/,
                          ETextMode /*mode*/)
 {
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Get window drawing context
+/// Should remain valid until window exists
+
+WinContext_t TVirtualX::GetWindowContext(Int_t /* wid */)
+{
+   return (WinContext_t) 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set fill attributes for specified window
+
+void TVirtualX::SetAttFill(WinContext_t /* wctxt */, const TAttFill &att)
+{
+   SetFillColor(att.GetFillColor());
+   SetFillStyle(att.GetFillStyle());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set line attributes for specified window
+
+void TVirtualX::SetAttLine(WinContext_t /* wctxt */, const TAttLine &att)
+{
+   SetLineColor(att.GetLineColor());
+   SetLineStyle(att.GetLineStyle());
+   SetLineWidth(att.GetLineWidth());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set marker attributes for specified window
+
+void TVirtualX::SetAttMarker(WinContext_t /* wctxt */, const TAttMarker &att)
+{
+   SetMarkerColor(att.GetMarkerColor());
+   SetMarkerSize(att.GetMarkerSize());
+   SetMarkerStyle(att.GetMarkerStyle());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set text attributes for specified window
+
+void TVirtualX::SetAttText(WinContext_t /* wctxt */, const TAttText &att)
+{
+   SetTextAlign(att.GetTextAlign());
+   SetTextAngle(att.GetTextAngle());
+   SetTextColor(att.GetTextColor());
+   SetTextSize(att.GetTextSize());
+   SetTextFont(att.GetTextFont());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set window draw mode
+
+void TVirtualX::SetDrawModeW(WinContext_t /* wctxt */, EDrawMode mode)
+{
+   SetDrawMode(mode);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns window draw mode
+
+TVirtualX::EDrawMode TVirtualX::GetDrawModeW(WinContext_t /* wctxt */)
+{
+   return GetDrawMode();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Clear specified window
+
+void TVirtualX::ClearWindowW(WinContext_t /* wctxt */)
+{
+   ClearWindow();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Update specified window
+
+void TVirtualX::UpdateWindowW(WinContext_t /* wctxt */, Int_t mode)
+{
+   UpdateWindow(mode);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Set opactity for specified window
+
+void TVirtualX::SetOpacityW(WinContext_t /* wctxt */, Int_t percent)
+{
+   SetOpacity(percent);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Copy pixmap to specified window
+
+void TVirtualX::CopyPixmapW(WinContext_t /* wctxt */, Int_t wid, Int_t xpos, Int_t ypos)
+{
+   CopyPixmap(wid, xpos, ypos);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw box on specified window
+
+void TVirtualX::DrawBoxW(WinContext_t /* wctxt */, Int_t x1, Int_t y1, Int_t x2, Int_t y2, EBoxMode mode)
+{
+   DrawBox(x1, y1, x2, y2, mode);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw fill area on specified window
+
+void TVirtualX::DrawFillAreaW(WinContext_t /* wctxt */, Int_t n, TPoint *xy)
+{
+   DrawFillArea(n, xy);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw line on specified window
+
+void TVirtualX::DrawLineW(WinContext_t /* wctxt */, Int_t x1, Int_t y1, Int_t x2, Int_t y2)
+{
+   DrawLine(x1, y1, x2, y2);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw poly line on specified window
+
+void TVirtualX::DrawPolyLineW(WinContext_t /* wctxt */, Int_t n, TPoint *xy)
+{
+   DrawPolyLine(n, xy);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw line segments on specified window
+
+void TVirtualX::DrawLinesSegmentsW(WinContext_t /* wctxt */, Int_t n, TPoint *xy)
+{
+   DrawLinesSegments(n, xy);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw poly marker on specified window
+
+void TVirtualX::DrawPolyMarkerW(WinContext_t /* wctxt */, Int_t n, TPoint *xy)
+{
+   DrawPolyMarker(n, xy);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw text on specified window
+
+void TVirtualX::DrawTextW(WinContext_t /* wctxt */, Int_t x, Int_t y, Float_t angle, Float_t mgn, const char *text, ETextMode mode)
+{
+   DrawText(x, y, angle, mgn, text, mode);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw wtext on specified window
+
+void TVirtualX::DrawTextW(WinContext_t /* wctxt */, Int_t x, Int_t y, Float_t angle, Float_t mgn, const wchar_t *text, ETextMode mode)
+{
+   DrawText(x, y, angle, mgn, text, mode);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Draw TTFglyphs on specified window
+/// Will be invoked only if HasTTFonts method returns true
+
+void TVirtualX::DrawTTFglyphsW(WinContext_t /* wctxt */, Int_t /* x */, Int_t /* y */, TTFhandle &/* handle */, ETextMode /* mode */)
+{
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
+/// Save specified window as GIF image
+
+Int_t TVirtualX::WriteGIFW(WinContext_t /* wctxt */, const char *name)
+{
+   return WriteGIF((char *) name);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -466,6 +662,34 @@ void TVirtualX::GetTextExtent(UInt_t &w, UInt_t &h, char * /*mess*/)
 void TVirtualX::GetTextExtent(UInt_t &w, UInt_t &h, wchar_t * /*mess*/)
 {
    w = h = 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns the size of the specified character string "mess" for font and size.
+
+Bool_t TVirtualX::GetTextExtentA(Font_t, Double_t, UInt_t &w, UInt_t &h, const char *)
+{
+   w = h = 0;
+   return kFALSE;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns the size of the specified character string "mess" for font and size.
+
+Bool_t TVirtualX::GetTextExtentA(Font_t, Double_t, UInt_t &w, UInt_t &h, const wchar_t *)
+{
+   w = h = 0;
+   return kFALSE;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns ascent/descent for specified character string "mess" with font and size.
+
+
+Bool_t TVirtualX::GetFontAscentDescent(Font_t, Double_t, UInt_t &a, UInt_t &d, const char *)
+{
+   a = d = 0;
+   return kFALSE;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1576,6 +1800,17 @@ void TVirtualX::ChangeProperty(Window_t /*id*/, Atom_t /*property*/,
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Alters the property for the specified window and causes the X server
+/// to generate a PropertyNotify event on that window.
+///
+/// \param [in] id   the window whose property you want to change
+/// \param [in] hint specifies the type to be changed
+
+void TVirtualX::SetWindowHint(Window_t /*id*/, EWindowHint /*hint*/)
+{
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Uses the components of the specified GC to draw a line between the
 /// specified set of points (x1, y1) and (x2, y2).
 ///
@@ -2507,3 +2742,155 @@ void TVirtualX::MapGCFont(GContext_t, FontStruct_t)
 }
 
 
+////////////////////////////////////////////////////////////////////////////////
+/// Convert r,g,b to graphics system dependent pixel value.
+/// The r,g,b triplet must be [0,1].
+
+ULong_t TVirtualX::RGB2Pixel(Float_t r, Float_t g, Float_t b)
+{
+   if (r < 0) r = 0;
+   if (g < 0) g = 0;
+   if (b < 0) b = 0;
+   if (r > 1) r = 1;
+   if (g > 1) g = 1;
+   if (b > 1) b = 1;
+
+   ColorStruct_t color;
+   color.fRed   = UShort_t(r * 65535);
+   color.fGreen = UShort_t(g * 65535);
+   color.fBlue  = UShort_t(b * 65535);
+   color.fMask  = kDoRed | kDoGreen | kDoBlue;
+   gVirtualX->AllocColor(gVirtualX->GetColormap(), color);
+   return color.fPixel;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Convert r,g,b to graphics system dependent pixel value.
+/// The r,g,b triplet must be [0,255].
+
+ULong_t TVirtualX::RGB2Pixel(Int_t r, Int_t g, Int_t b)
+{
+   if (r < 0) r = 0;
+   if (g < 0) g = 0;
+   if (b < 0) b = 0;
+   if (r > 255) r = 255;
+   if (g > 255) g = 255;
+   if (b > 255) b = 255;
+
+   ColorStruct_t color;
+   color.fRed   = UShort_t(r * 256);  // 65536/256
+   color.fGreen = UShort_t(g * 256);
+   color.fBlue  = UShort_t(b * 256);
+   color.fMask  = kDoRed | kDoGreen | kDoBlue;
+   gVirtualX->AllocColor(gVirtualX->GetColormap(), color);
+   return color.fPixel;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Convert machine dependent pixel value (obtained via RGB2Pixel or
+/// via Number2Pixel() or via TColor::GetPixel()) to r,g,b triplet.
+/// The r,g,b triplet will be [0,1].
+
+void TVirtualX::Pixel2RGB(ULong_t pixel, Float_t &r, Float_t &g, Float_t &b)
+{
+   ColorStruct_t color;
+   color.fPixel = pixel;
+   gVirtualX->QueryColor(gVirtualX->GetColormap(), color);
+   r = (Float_t)color.fRed / 65535.0f;
+   g = (Float_t)color.fGreen / 65535.0f;
+   b = (Float_t)color.fBlue / 65535.0f;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Convert machine dependent pixel value (obtained via RGB2Pixel or
+/// via Number2Pixel() or via TColor::GetPixel()) to r,g,b triplet.
+/// The r,g,b triplet will be [0,255].
+
+void TVirtualX::Pixel2RGB(ULong_t pixel, Int_t &r, Int_t &g, Int_t &b)
+{
+   ColorStruct_t color;
+   color.fPixel = pixel;
+   gVirtualX->QueryColor(gVirtualX->GetColormap(), color);
+   // color is between 0 and 65535 inclusive.
+   // We need to move it to the 0 to 255 range (inclusive).
+   // So we need to resample the 65536 values into 256 indices.
+   // This would mean equal blocks of 256 high-res values per color index.
+   r = color.fRed / 256;
+   g = color.fGreen / 256;
+   b = color.fBlue / 256;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Convert machine dependent pixel value (obtained via RGB2Pixel or
+/// via Number2Pixel() or via TColor::GetPixel()) to a hexadecimal string.
+/// This string can be directly passed to, for example,
+/// TGClient::GetColorByName(). String will be reused so copy immediately
+/// if needed.
+
+TString TVirtualX::PixelAsHexString(ULong_t pixel)
+{
+   Int_t r, g, b;
+   Pixel2RGB(pixel, r, g, b);
+   return TString::Format("#%02x%02x%02x", r, g, b);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Static method that given a color index number, returns the corresponding
+/// pixel value. This pixel value can be used in the GUI classes. This call
+/// does not work in batch mode since it needs to communicate with the
+/// graphics system.
+
+ULong_t TVirtualX::Number2Pixel(Int_t ci)
+{
+   TColor::InitializeColors();
+   auto color = gROOT->GetColor(ci);
+   if (!color) {
+      ::Warning("TVirtualX::Number2Pixel", "color with index %d not defined", ci);
+      return 0;
+   }
+
+   if (!gVirtualX || gROOT->IsBatch())
+      return 0;
+
+   if (gApplication) {
+      TApplication::NeedGraphicsLibs();
+      gApplication->InitializeGraphics(gROOT->IsWebDisplay());
+   }
+
+   return gVirtualX->GetPixel(color->GetNumber());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Static method returning color number for color specified by
+/// system dependent pixel value. Pixel values can be obtained, e.g.,
+/// from the GUI color picker.
+///
+/// The color retrieval is done using a threshold defined by TColor::SetColorThreshold.
+
+Int_t TVirtualX::Pixel2Number(ULong_t pixel)
+{
+   Int_t r, g, b;
+
+   Pixel2RGB(pixel, r, g, b);
+
+   return TColor::GetColor(r, g, b);
+}
+
+namespace {
+   void updateTColorInstance(TColor *color)
+   {
+      if (gVirtualX && color)
+         gVirtualX->SetRGB(color->GetNumber(), color->GetRed(), color->GetGreen(), color->GetBlue());
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Protected method to configure handler when color is modified and need to be updated
+/// system dependent pixel value. Pixel values can be obtained, e.g.,
+
+void TVirtualX::ConfigureColorsHandler()
+{
+   Int_t nplanes = 0;
+   gVirtualX->GetPlanes(nplanes);
+   TColor::ConfigureColorsHandler(nplanes, updateTColorInstance);
+}

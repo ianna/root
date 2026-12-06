@@ -13,10 +13,8 @@
 #include "TROOT.h"
 #include "TPavesText.h"
 #include "TVirtualPad.h"
-#include "TBufferFile.h"
 #include "TError.h"
 
-ClassImp(TPavesText);
 
 
 /** \class TPavesText
@@ -64,14 +62,9 @@ TPavesText::~TPavesText()
 ////////////////////////////////////////////////////////////////////////////////
 /// Pavestext copy constructor.
 
-TPavesText::TPavesText(const TPavesText &pavestext) : TPaveText()
+TPavesText::TPavesText(const TPavesText &pavestext) : TPaveText(pavestext)
 {
-   TBufferFile b(TBuffer::kWrite);
-   TPavesText *p = (TPavesText*)(&pavestext);
-   p->Streamer(b);
-   b.SetReadMode();
-   b.SetBufferOffset(0);
-   Streamer(b);
+   fNpaves = pavestext.fNpaves;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -130,7 +123,7 @@ void TPavesText::SavePrimitive(std::ostream &out, Option_t *option)
       out << "   pst->SetLabel(\"" << TString(fLabel).ReplaceSpecialCppChars() << "\");\n";
    if (fBorderSize != 4)
       out << "   pst->SetBorderSize(" << fBorderSize << ");\n";
-   SaveFillAttributes(out, "pst", 0, 1001);
+   SaveFillAttributes(out, "pst", -1, -1);
    SaveLineAttributes(out, "pst", 1, 1, 1);
    SaveTextAttributes(out, "pst", 22, 0, 1, 62, 0);
    SaveLines(out, "pst", kTRUE);

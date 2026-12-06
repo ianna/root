@@ -46,7 +46,6 @@
 
 REGISTER_METHOD(HMatrix)
 
-ClassImp(TMVA::MethodHMatrix);
 
 /*! \class TMVA::MethodHMatrix
 \ingroup TMVA
@@ -195,7 +194,6 @@ void TMVA::MethodHMatrix::Train( void )
    // invert matrix
    fInvHMatrixS->Invert();
    fInvHMatrixB->Invert();
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

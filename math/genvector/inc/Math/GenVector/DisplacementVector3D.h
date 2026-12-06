@@ -12,7 +12,7 @@
 // Header source file for class DisplacementVector3D
 //
 // Created by: Lorenzo Moneta  at Mon May 30 12:21:43 2005
-// Major rewrite: M. FIschler  at Wed Jun  8  2005
+// Major rewrite: M. Fischler  at Wed Jun  8  2005
 //
 // Last update: $Id$
 //
@@ -51,7 +51,7 @@ namespace ROOT {
 
      @ingroup GenVector
 
-     @sa Overview of the @ref GenVector "physics vector library"
+     @see GenVector
     */
 
     template <class CoordSystem, class Tag = DefaultCoordinateSystemTag >
@@ -209,6 +209,7 @@ namespace ROOT {
 
       /**
          get internal data into 3 Scalar numbers
+         \note Alternatively, you may use structured bindings: `auto const [a, b, c] = v`.
        */
       void GetCoordinates( Scalar& a, Scalar& b, Scalar& c ) const
                             { fCoordinates.GetCoordinates(a, b, c);  }
@@ -344,7 +345,7 @@ namespace ROOT {
       DisplacementVector3D Unit() const
       {
          SCALAR tot            = R();
-         tot(tot == SCALAR(0)) = SCALAR(1);
+         where(tot == SCALAR(0), tot) = SCALAR(1);
          return DisplacementVector3D(*this) / tot;
       }
 
@@ -659,7 +660,7 @@ namespace ROOT {
     {
        if (os) {
           os << "{ ";
-          for (std::size_t i = 0; i < PositionVector3D<T, U>::Scalar::Size; ++i) {
+          for (std::size_t i = 0; i < PositionVector3D<T, U>::Scalar::size(); ++i) {
              os << "(" << v.x()[i] << "," << v.y()[i] << "," << v.z()[i] << ") ";
           }
           os << "}";
@@ -698,12 +699,87 @@ namespace ROOT {
 
     }  // op>> <>()
 
+    // Structured bindings
+    template <std::size_t I, class CoordSystem, class Tag>
+    typename CoordSystem::Scalar get(DisplacementVector3D<CoordSystem, Tag> const& p)
+    {
+       static_assert(I < 3);
+       if constexpr (I == 0) {
+          return p.x();
+       } else if constexpr (I == 1) {
+          return p.y();
+       } else {
+          return p.z();
+       }
+    }
 
+    template <class T>
+    class Polar3D;
+    template <class T>
+    class Cylindrical3D;
+    template <class T>
+    class CylindricalEta3D;
+
+    namespace Impl {
+
+    /// Builds an arbitrary vector type from Cartesian components with its (x, y, z) constructor. GenVector's
+    /// non-Cartesian coordinate systems take their own coordinates in that constructor, e.g. Polar3D(r, theta, phi),
+    /// so they are set through SetXYZ() instead.
+    template <class V>
+    struct FromXYZ {
+       template <class Scalar>
+       static V Make(Scalar x, Scalar y, Scalar z)
+       {
+          return V(x, y, z);
+       }
+    };
+
+    template <class C>
+    struct CoordinatesFromXYZ {
+       template <class Scalar>
+       static C Make(Scalar x, Scalar y, Scalar z)
+       {
+          C c;
+          c.SetXYZ(x, y, z);
+          return c;
+       }
+    };
+
+    template <class T>
+    struct FromXYZ<Polar3D<T>> : CoordinatesFromXYZ<Polar3D<T>> {};
+    template <class T>
+    struct FromXYZ<Cylindrical3D<T>> : CoordinatesFromXYZ<Cylindrical3D<T>> {};
+    template <class T>
+    struct FromXYZ<CylindricalEta3D<T>> : CoordinatesFromXYZ<CylindricalEta3D<T>> {};
+    template <class CoordSystem, class Tag>
+    struct FromXYZ<DisplacementVector3D<CoordSystem, Tag>>
+       : CoordinatesFromXYZ<DisplacementVector3D<CoordSystem, Tag>> {};
+    template <class CoordSystem, class Tag>
+    struct FromXYZ<PositionVector3D<CoordSystem, Tag>> : CoordinatesFromXYZ<PositionVector3D<CoordSystem, Tag>> {};
+
+    template <class V, class Scalar>
+    V MakeFromXYZ(Scalar x, Scalar y, Scalar z)
+    {
+       return FromXYZ<V>::Make(x, y, z);
+    }
+
+    } // namespace Impl
 
   }  // namespace Math
 
 }  // namespace ROOT
 
+// Structured bindings
+#include <tuple>
+namespace std {
+   template <class CoordSystem, class Tag>
+   struct tuple_size<ROOT::Math::DisplacementVector3D<CoordSystem, Tag>> : integral_constant<size_t, 3> {};
+   template <size_t I, class CoordSystem, class Tag>
+   struct tuple_element<I, ROOT::Math::DisplacementVector3D<CoordSystem, Tag>> {
+      static_assert(I < 3);
+      using type = typename CoordSystem::Scalar;
+   };
+}
 
 #endif /* ROOT_Math_GenVector_DisplacementVector3D  */
 

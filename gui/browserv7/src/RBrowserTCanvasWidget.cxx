@@ -1,6 +1,5 @@
 // Author: Sergey Linev <S.Linev@gsi.de>
 // Date: 2021-01-25
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2021, Rene Brun and Fons Rademakers.               *
@@ -125,7 +124,7 @@ public:
       fWebCanvas->SetAsyncMode(kTRUE);
    }
 
-   virtual ~RBrowserTCanvasWidget()
+   ~RBrowserTCanvasWidget() override
    {
       if (!fCanvas || !gROOT->GetListOfCanvases()->FindObject(fCanvas))
          return;
@@ -261,6 +260,6 @@ protected:
 
 public:
    RBrowserTCanvasProvider() : RBrowserWidgetProvider("tcanvas") {}
-   ~RBrowserTCanvasProvider() = default;
+   ~RBrowserTCanvasProvider() override = default;
 } sRBrowserTCanvasProvider;
 

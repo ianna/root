@@ -13,10 +13,7 @@
 
 **/
 
-#include "Riostream.h"
-
 #include "RooMomentMorph.h"
-#include "RooAbsCategory.h"
 #include "RooRealConstant.h"
 #include "RooRealVar.h"
 #include "RooFormulaVar.h"
@@ -28,14 +25,12 @@
 #include "RooChangeTracker.h"
 
 #include "TMath.h"
-#include "TH1.h"
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// coverity[UNINIT_CTOR]
 
 RooMomentMorph::RooMomentMorph()
-  : _cacheMgr(this,10,true,true)
+  : _cacheMgr(this, 10, true, true)
 {
 }
 
@@ -212,9 +207,6 @@ RooMomentMorph::CacheElem* RooMomentMorph::getCache(const RooArgSet* nset) const
     RooArgList varList(_varList) ;
     for (Int_t i=0; i<nPdf; ++i) {
       for (Int_t j=0; j<nVar; ++j) {
-
-   std::string meanName = Form("%s_mean_%d_%d",GetName(),i,j);
-   std::string sigmaName = Form("%s_sigma_%d_%d",GetName(),i,j);
 
         RooAbsMoment* mom = nVar==1 ?
      (static_cast<RooAbsPdf*>(_pdfList.at(i)))->sigma(static_cast<RooRealVar&>(*varList.at(j))) :

@@ -24,12 +24,15 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/include/RConfigure.h
 
 add_custom_target(rconfigure ALL DEPENDS ${CMAKE_BINARY_DIR}/include/RConfigure.h)
 
-ROOT_LINKER_LIBRARY(Core BUILTINS LZMA)
+ROOT_LINKER_LIBRARY(Core)
 
-generateHeader(Core
-  ${CMAKE_SOURCE_DIR}/core/base/src/root-argparse.py
-  ${CMAKE_BINARY_DIR}/ginclude/TApplicationCommandLineOptionsHelp.h
-)
+# This sets RUNPATH for libCore, which enables it to dlopen any ROOT library in its directory.
+# If omitted, Core might try to load libraries from a ROOT that's installed in the system.
+if(APPLE)
+  set_property(TARGET Core APPEND PROPERTY BUILD_RPATH @loader_path)
+elseif(NOT WIN32)
+  set_property(TARGET Core APPEND PROPERTY BUILD_RPATH $ORIGIN)
+endif()
 
 add_dependencies(Core CLING rconfigure)
 
@@ -48,6 +51,9 @@ target_include_directories(Core PUBLIC
    $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/ginclude>
 )
 
+# This is used by rootcling_stage1 and dictgen.
+CHECK_CXX_COMPILER_FLAG("-fno-rtti" CXX_HAS_fno_rtti)
+
 # Must be first because it defines ROOTStaticSanitizerConfig which needs
 # to be linked into rootcling_stage1 (via ROOT_EXECUTABLE).
 add_subdirectory(sanitizer)
@@ -55,7 +61,6 @@ add_subdirectory(sanitizer)
 add_subdirectory(rootcling_stage1)
 
 add_subdirectory(base)
-add_subdirectory(clib)
 add_subdirectory(clingutils)
 add_subdirectory(cont)
 add_subdirectory(dictgen)
@@ -70,6 +75,7 @@ add_subdirectory(rint)
 add_subdirectory(testsupport)
 add_subdirectory(textinput)
 add_subdirectory(thread)
+add_subdirectory(utils)
 add_subdirectory(zip)
 add_subdirectory(lzma)
 add_subdirectory(lz4)

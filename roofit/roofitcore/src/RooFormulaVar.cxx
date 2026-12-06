@@ -20,7 +20,6 @@
 /// A RooFormulaVar is a generic implementation of a real-valued object,
 /// which takes a RooArgList of servers and a C++ expression string defining how
 /// its value should be calculated from the given list of servers.
-/// RooFormulaVar uses a RooFormula object to perform the expression evaluation.
 ///
 /// If RooAbsPdf objects are supplied to RooFormulaVar as servers, their
 /// raw (unnormalized) values will be evaluated. Use RooGenericPdf, which
@@ -37,36 +36,32 @@
 /// ```
 /// Note that `x[i]` is an expression reserved for TFormula. All variable references
 /// are automatically converted to the TFormula-native format. If a variable with
-/// the name `x` is given, the RooFormula interprets `x[i]` as a list position,
+/// the name `x` is given, `x[i]` is interpreted as a list position,
 /// but `x` without brackets as the name of a RooFit object.
 ///
 /// The last two versions, while slightly less readable, are more versatile because
 /// the names of the arguments are not hard coded.
 ///
 
-
-#include "Riostream.h"
-
 #include "RooFormulaVar.h"
 #include "RooStreamParser.h"
 #include "RooMsgService.h"
-#include "RooTrace.h"
-#include "RooFormula.h"
+#include "RooFormulaUtils.h"
+#include "RooAbsRealLValue.h"
+#include "RooFit/Detail/RooNLLVarNew.h"
 
-#ifdef ROOFIT_LEGACY_EVAL_BACKEND
-#include "RooNLLVar.h"
-#include "RooChi2Var.h"
-#endif
+#include "TFormula.h"
+
+
+#include <iostream>
+#include <list>
 
 using std::ostream, std::istream, std::list;
 
 
 RooFormulaVar::RooFormulaVar() {}
 
-RooFormulaVar::~RooFormulaVar()
-{
-   if(_formula) delete _formula;
-}
+RooFormulaVar::~RooFormulaVar() = default;
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor with formula expression and list of input variables.
@@ -74,9 +69,9 @@ RooFormulaVar::~RooFormulaVar()
 /// \param[in] title Title of the formula.
 /// \param[in] inFormula Expression to be evaluated.
 /// \param[in] dependents Variables that should be passed to the formula.
-/// \param[in] checkVariables Check that all variables from `dependents` are used in the expression.
+/// \param[in] checkVariables Unused parameter.
 RooFormulaVar::RooFormulaVar(const char *name, const char *title, const char* inFormula, const RooArgList& dependents,
-    bool checkVariables) :
+    bool /*checkVariables*/) :
   RooAbsReal(name,title),
   _actualVars("actualVars","Variables used by formula expression",this),
   _formExpr(inFormula)
@@ -84,9 +79,7 @@ RooFormulaVar::RooFormulaVar(const char *name, const char *title, const char* in
   if (dependents.empty()) {
     _value = traceEval(nullptr);
   } else {
-    _formula = new RooFormula(GetName(), _formExpr, dependents, checkVariables);
-    _formExpr = _formula->formulaString().c_str();
-    _actualVars.add(_formula->actualDependents());
+     RooFormulaUtils::initFormula(_evaluator, _formExpr, _actualVars, dependents, GetName());
   }
 }
 
@@ -98,22 +91,10 @@ RooFormulaVar::RooFormulaVar(const char *name, const char *title, const char* in
 /// \param[in] title Formula expression. Will also be used as the title.
 /// \param[in] dependents Variables that should be passed to the formula.
 /// \param[in] checkVariables Check that all variables from `dependents` are used in the expression.
-RooFormulaVar::RooFormulaVar(const char *name, const char *title, const RooArgList& dependents,
-    bool checkVariables) :
-  RooAbsReal(name,title),
-  _actualVars("actualVars","Variables used by formula expression",this),
-  _formExpr(title)
+RooFormulaVar::RooFormulaVar(const char *name, const char *title, const RooArgList &dependents, bool checkVariables)
+   : RooFormulaVar(name, title, title, dependents, checkVariables)
 {
-  if (dependents.empty()) {
-    _value = traceEval(nullptr);
-  } else {
-    _formula = new RooFormula(GetName(), _formExpr, dependents, checkVariables);
-    _formExpr = _formula->formulaString().c_str();
-    _actualVars.add(_formula->actualDependents());
-  }
 }
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Copy constructor
@@ -123,61 +104,44 @@ RooFormulaVar::RooFormulaVar(const RooFormulaVar& other, const char* name) :
   _actualVars("actualVars",this,other._actualVars),
   _formExpr(other._formExpr)
 {
-  if (other._formula && other._formula->ok()) {
-    _formula = new RooFormula(*other._formula);
-    _formExpr = _formula->formulaString().c_str();
-  }
+   _binnings = RooFormulaUtils::cloneBinnings(other._binnings);
+   if (other._evaluator) {
+      _evaluator = RooFormulaUtils::cloneEvaluator(*other._evaluator, GetName());
+   }
 }
-
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return reference to internal RooFormula object.
-/// If it doesn't exist, create it on the fly.
-RooFormula& RooFormulaVar::getFormula() const
+/// Return reference to the formula evaluation engine.
+/// If it doesn't exist, create it on the fly. Throws if the formula is invalid.
+RooFormulaEvaluator &RooFormulaVar::evaluator() const
 {
-  if (!_formula) {
-    // After being read from file, the formula object might not exist, yet:
-    _formula = new RooFormula(GetName(), _formExpr, _actualVars);
-    const_cast<TString&>(_formExpr) = _formula->formulaString().c_str();
-  }
-
-  return *_formula;
+   return RooFormulaUtils::ensureEvaluator(_evaluator, const_cast<TString &>(_formExpr), _actualVars, GetName());
 }
 
+bool RooFormulaVar::ok() const
+{
+   evaluator();
+   return true;
+}
 
-bool RooFormulaVar::ok() const { return getFormula().ok() ; }
-
-
-void RooFormulaVar::dumpFormula() { getFormula().dump() ; }
-
+void RooFormulaVar::dumpFormula()
+{
+   RooFormulaUtils::printFormula(std::cout, "", _formExpr.Data(), _actualVars);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Calculate current value of object from internal formula
 
 double RooFormulaVar::evaluate() const
 {
-  return getFormula().eval(_actualVars.nset());
+   return RooFormulaUtils::evalFormula(evaluator(), _actualVars, _actualVars.nset());
 }
 
 
 void RooFormulaVar::doEval(RooFit::EvalContext &ctx) const
 {
-   getFormula().doEval(ctx);
+   RooFormulaUtils::doEvalFormula(evaluator(), _actualVars, ctx);
 }
-
-
-////////////////////////////////////////////////////////////////////////////////
-/// Propagate server change information to embedded RooFormula object
-
-bool RooFormulaVar::redirectServersHook(const RooAbsCollection& newServerList, bool mustReplaceAll, bool nameChange, bool isRecursive)
-{
-  bool error = getFormula().changeDependents(newServerList,mustReplaceAll,nameChange);
-
-  _formExpr = getFormula().GetTitle();
-  return error || RooAbsReal::redirectServersHook(newServerList, mustReplaceAll, nameChange, isRecursive);
-}
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Print info about this object to the specified stream.
@@ -188,7 +152,7 @@ void RooFormulaVar::printMultiline(ostream& os, Int_t contents, bool verbose, TS
   if(verbose) {
     indent.Append("  ");
     os << indent;
-    getFormula().printMultiline(os,contents,verbose,indent);
+    RooFormulaUtils::printFormula(os, indent, _formExpr.Data(), _actualVars);
   }
 }
 
@@ -228,13 +192,57 @@ void RooFormulaVar::writeToStream(ostream& os, bool compact) const
   }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Declare that this function is piecewise constant (flat) within the bins of
+/// the given `binning` of the observable `obs`, which must be one of the formula
+/// variables. The method can be called several times to set a binning for more
+/// than one observable. See RooGenericPdf::setBinning() for details.
 
+void RooFormulaVar::setBinning(const RooAbsRealLValue &obs, const RooAbsBinning &binning, bool checkFlatness)
+{
+   RooFormulaUtils::setBinning(_binnings, *this, _actualVars, _formExpr.Data(), obs, binning, checkFlatness);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Forward the plot sampling hint from the p.d.f. that defines the observable obs
+/// Return the binning previously declared with setBinning() for observable
+/// `obs`, or nullptr if no binning was declared. This reports only binnings
+/// owned by this formula, not binning hints forwarded by its servers.
+
+const RooAbsBinning *RooFormulaVar::getBinning(const RooAbsRealLValue &obs) const
+{
+   return RooFormulaUtils::getBinning(_binnings, _actualVars, obs);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Remove a binning previously declared with setBinning() for observable `obs`,
+/// reverting to the generic numeric integrator for it. Returns true if a binning
+/// was removed, false if none was set for `obs`.
+
+bool RooFormulaVar::removeBinning(const RooAbsRealLValue &obs)
+{
+   return _binnings.erase(_actualVars.index(obs.GetName())) > 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return true if a binning was set with setBinning() for every
+/// observable in the integration set `obs`.
+
+bool RooFormulaVar::isBinnedDistribution(const RooArgSet &obs) const
+{
+   return RooFormulaUtils::isBinnedDistribution(_binnings, _actualVars, obs);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Return the boundaries of the binning set with setBinning() that fall
+/// within [xlo, xhi]. If no binning was set for this observable, forward the bin
+/// boundaries from the server that defines the observable obs.
 
 std::list<double>* RooFormulaVar::binBoundaries(RooAbsRealLValue& obs, double xlo, double xhi) const
 {
+   if (auto *hint = RooFormulaUtils::binBoundaries(_binnings, _actualVars, obs, xlo, xhi)) {
+      return hint;
+   }
+
   for (const auto par : _actualVars) {
     auto func = static_cast<const RooAbsReal*>(par);
     list<double>* binb = nullptr;
@@ -247,13 +255,17 @@ std::list<double>* RooFormulaVar::binBoundaries(RooAbsRealLValue& obs, double xl
   return nullptr;
 }
 
-
-
 ////////////////////////////////////////////////////////////////////////////////
-/// Forward the plot sampling hint from the p.d.f. that defines the observable obs
+/// Return sampling hints that draw the piecewise-flat shape exactly if a binning
+/// was set for this observable. Otherwise, forward the plot sampling hint from
+/// the server that defines the observable obs.
 
 std::list<double>* RooFormulaVar::plotSamplingHint(RooAbsRealLValue& obs, double xlo, double xhi) const
 {
+   if (auto *hint = RooFormulaUtils::plotSamplingHint(_binnings, _actualVars, obs, xlo, xhi)) {
+      return hint;
+   }
+
   for (const auto par : _actualVars) {
     auto func = dynamic_cast<const RooAbsReal*>(par);
     list<double>* hint = nullptr;
@@ -269,50 +281,54 @@ std::list<double>* RooFormulaVar::plotSamplingHint(RooAbsRealLValue& obs, double
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return the default error level for MINUIT error analysis
-/// If the formula contains one or more RooNLLVars and
-/// no RooChi2Vars, return the defaultErrorLevel() of
-/// RooNLLVar. If the addition contains one ore more RooChi2Vars
-/// and no RooNLLVars, return the defaultErrorLevel() of
-/// RooChi2Var. If the addition contains neither or both
-/// issue a warning message and return a value of 1
+/// Return the default error level for MINUIT error analysis.
+/// If the formula contains a test statistic implemented by RooNLLVarNew,
+/// return its defaultErrorLevel(). Otherwise, issue a warning message and
+/// return a value of 1.
 
 double RooFormulaVar::defaultErrorLevel() const
 {
   RooAbsReal* nllArg(nullptr) ;
-  RooAbsReal* chi2Arg(nullptr) ;
 
-#ifdef ROOFIT_LEGACY_EVAL_BACKEND
-  for (const auto arg : _actualVars) {
-    if (dynamic_cast<RooNLLVar*>(arg)) {
+  std::unique_ptr<RooArgSet> comps{getComponents()};
+  for(RooAbsArg * arg : *comps) {
+    if (dynamic_cast<RooFit::Detail::RooNLLVarNew*>(arg)) {
       nllArg = static_cast<RooAbsReal*>(arg) ;
     }
-    if (dynamic_cast<RooChi2Var*>(arg)) {
-      chi2Arg = static_cast<RooAbsReal*>(arg) ;
-    }
   }
-#endif
 
-  if (nllArg && !chi2Arg) {
+  if (nllArg) {
     coutI(Minimization) << "RooFormulaVar::defaultErrorLevel(" << GetName()
-         << ") Formula contains a RooNLLVar, using its error level" << std::endl ;
+         << ") Formula contains a test statistic, using its error level" << std::endl ;
     return nllArg->defaultErrorLevel() ;
-  } else if (chi2Arg && !nllArg) {
-    coutI(Minimization) << "RooFormulaVar::defaultErrorLevel(" << GetName()
-    << ") Formula contains a RooChi2Var, using its error level" << std::endl ;
-    return chi2Arg->defaultErrorLevel() ;
-  } else if (!nllArg && !chi2Arg) {
-    coutI(Minimization) << "RooFormulaVar::defaultErrorLevel(" << GetName() << ") WARNING: "
-            << "Formula contains neither RooNLLVar nor RooChi2Var server, using default level of 1.0" << std::endl ;
-  } else {
-    coutI(Minimization) << "RooFormulaVar::defaultErrorLevel(" << GetName() << ") WARNING: "
-         << "Formula contains BOTH RooNLLVar and RooChi2Var server, using default level of 1.0" << std::endl ;
   }
+
+  coutI(Minimization) << "RooFormulaVar::defaultErrorLevel(" << GetName() << ") WARNING: "
+       << "Formula contains no test statistic server, using default level of 1.0" << std::endl ;
 
   return 1.0 ;
 }
 
 std::string RooFormulaVar::getUniqueFuncName() const
 {
-   return getFormula().getTFormula()->GetUniqueFuncName().Data();
+   return evaluator().getTFormula()->GetUniqueFuncName().Data();
+}
+
+std::unique_ptr<RooAbsArg>
+RooFormulaVar::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const
+{
+   // Some users exploit unnormalized RooAbsPdfs as inputs for RooFormulaVars,
+   // relying on what the pdf returns from RooAbsPdf::evaluate(). This is in
+   // principle not allowed because every pdf needs to be evaluated with a
+   // normalization set, but it's so common in user code that we need to
+   // support it. To make this work, we need to make sure that the no
+   // normalization over non-dependents is happening at this point, reducing
+   // the normalization set to the subset of actual dependents.
+   // See also the "PdfAsFunctionInFormulaVar" test in testRooAbsPdf.
+   RooArgSet depList;
+   getObservables(&normSet, depList);
+   auto newArg = std::unique_ptr<RooAbsArg>{static_cast<RooAbsArg *>(Clone())};
+   ctx.markAsCompiled(*newArg);
+   ctx.compileServers(*newArg, depList);
+   return newArg;
 }

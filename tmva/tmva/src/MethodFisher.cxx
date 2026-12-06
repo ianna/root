@@ -127,7 +127,6 @@ The corresponding numbers are printed on standard output.
 
 REGISTER_METHOD(Fisher)
 
-ClassImp(TMVA::MethodFisher);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// standard constructor for the "Fisher"
@@ -259,7 +258,6 @@ void TMVA::MethodFisher::Train( void )
    // nice output
    PrintCoefficients();
 
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -20,6 +20,7 @@
 #include "RooListProxy.h"
 #include "RooArgList.h"
 #include "RooBinning.h"
+#include "RooFit/Detail/NormalizationHelpers.h"
 
 #include "TMatrixD.h"
 #include "TMap.h"
@@ -29,6 +30,12 @@
 
 class RooChangeTracker;
 class RooRealSumFunc;
+
+namespace RooFit {
+namespace Detail {
+class RooMomentMorphFraction;
+}
+} // namespace RooFit
 
 class RooMomentMorphFuncND : public RooAbsReal {
 
@@ -60,18 +67,18 @@ public:
 
       virtual ~Grid2();
 
-      void addPdf(const RooAbsReal &func, int bin_x);
-      void addPdf(const RooAbsReal &func, int bin_x, int bin_y);
-      void addPdf(const RooAbsReal &func, int bin_x, int bin_y, int bin_z);
-      void addPdf(const RooAbsReal &func, std::vector<int> bins);
+      void addPdf(const RooAbsReal &pdf, int bin_x);
+      void addPdf(const RooAbsReal &pdf, int bin_x, int bin_y);
+      void addPdf(const RooAbsReal &pdf, int bin_x, int bin_y, int bin_z);
+      void addPdf(const RooAbsReal &pdf, std::vector<int> bins);
       void addBinning(const RooAbsBinning &binning) { _grid.push_back(binning.clone()); };
 
-      mutable std::vector<RooAbsBinning *> _grid;
+      std::vector<RooAbsBinning *> _grid;
       mutable RooArgList _pdfList;
-      mutable std::map<std::vector<int>, int> _pdfMap;
+      std::map<std::vector<int>, int> _pdfMap;
 
-      mutable std::vector<std::vector<double>> _nref;
-      mutable std::vector<int> _nnuis;
+      std::vector<std::vector<double>> _nref;
+      std::vector<int> _nnuis;
 
       ClassDef(RooMomentMorphFuncND::Grid2, 1);
    };
@@ -129,6 +136,9 @@ public:
    double evaluate() const override;
    double getValV(const RooArgSet *set = nullptr) const override;
 
+   std::unique_ptr<RooAbsArg>
+   compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const override;
+
 protected:
    void initialize();
 
@@ -139,17 +149,18 @@ protected:
 
    friend class CacheElem;
    friend class Grid2;
+   friend class RooFit::Detail::RooMomentMorphFraction;
 
    mutable RooObjCacheManager _cacheMgr;     ///<! Transient cache manager
    mutable RooArgSet *_curNormSet = nullptr; ///<! Transient cache manager
 
    RooListProxy _parList;
    RooSetProxy _obsList;
-   mutable Grid2 _referenceGrid;
+   Grid2 _referenceGrid;
    RooListProxy _pdfList;
 
-   mutable std::unique_ptr<TMatrixD> _M;
-   mutable std::unique_ptr<TMatrixD> _MSqr;
+   std::unique_ptr<TMatrixD> _M;
+   std::unique_ptr<TMatrixD> _MSqr;
    mutable std::vector<std::vector<double>> _squareVec;
    mutable std::vector<int> _squareIdx;
 
@@ -161,5 +172,33 @@ protected:
 
    ClassDefOverride(RooMomentMorphFuncND, 4);
 };
+
+namespace RooFit {
+namespace Detail {
+
+/// Helper compute-graph node that exposes one of the morph mixing fractions to
+/// the RooFit::Evaluator. It re-runs RooMomentMorphFuncND::CacheElem::calculateFractions
+/// only when the morph parameters change, then returns the cached fraction value
+/// for this index.
+class RooMomentMorphFraction : public RooAbsReal {
+public:
+   RooMomentMorphFraction() {}
+   RooMomentMorphFraction(const char *name, const char *title, RooMomentMorphFuncND const &parent, int index);
+   RooMomentMorphFraction(RooMomentMorphFraction const &other, const char *name = nullptr);
+   TObject *clone(const char *newname) const override { return new RooMomentMorphFraction(*this, newname); }
+
+protected:
+   double evaluate() const override;
+
+private:
+   RooListProxy _parList;
+   const RooMomentMorphFuncND *_parent = nullptr; ///<! morph that owns the cache (not owned)
+   int _index = 0;
+
+   ClassDefOverride(RooFit::Detail::RooMomentMorphFraction, 0);
+};
+
+} // namespace Detail
+} // namespace RooFit
 
 #endif

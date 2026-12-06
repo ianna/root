@@ -38,10 +38,10 @@ public:
   double lowBound() const override { return xlo()->getVal() ; }
   double highBound() const override { return xhi()->getVal() ; }
 
-  double binCenter(Int_t bin) const override ;
+  double binCenter(Int_t i) const override;
   double binWidth(Int_t bin) const override ;
-  double binLow(Int_t bin) const override ;
-  double binHigh(Int_t bin) const override ;
+  double binLow(Int_t i) const override;
+  double binHigh(Int_t i) const override;
 
   double averageBinWidth() const override { return _binw ; }
   double* array() const override ;
@@ -58,9 +58,9 @@ public:
 
 protected:
 
-  mutable double* _array = nullptr; //! do not persist
-  mutable RooAbsReal* _xlo = nullptr; //!
-  mutable RooAbsReal* _xhi = nullptr; //!
+  mutable double* _array = nullptr; ///<! do not persist
+  mutable RooAbsReal* _xlo = nullptr; ///<!
+  mutable RooAbsReal* _xhi = nullptr; ///<!
   Int_t    _nbins = 100;
   double _binw = 0;
   mutable RooListProxy* _lp = nullptr; //

@@ -34,6 +34,7 @@
 #include "Math/GenVector/RotationYfwd.h"
 #include "Math/GenVector/RotationZfwd.h"
 
+#include "Math/GenVector/GenVector_exception.h"
 
 #include <algorithm>
 #include <cassert>
@@ -61,7 +62,7 @@ namespace Math {
 
      @ingroup GenVector
 
-     @sa Overview of the @ref GenVector "physics vector library"
+     @see GenVector
   */
 
 class Rotation3D {
@@ -345,6 +346,20 @@ public:
 
    // =========== operations ==============
 
+   /**
+      Access operator, used to have direct access to rotation matrix's entries
+      \param i row index in {0,1,2}
+      \param j column index in {0,1,2}
+   */
+   Scalar operator()(size_t i, size_t j) const
+   {
+      if (i < 3 && j < 3)
+         return fM[i + 3 * j];
+      else
+         GenVector_Throw("Rotation3D::operator(size_t i, size_t j):\n"
+                         "    indices i and j must range in {0,1,2}");
+      return 0.0;
+   }
 
    /**
       Rotation operation on a displacement vector in any coordinate system
@@ -385,14 +400,15 @@ public:
    /**
       Rotation operation on an arbitrary vector v.
       Preconditions:  v must implement methods x(), y(), and z()
-      and the arbitrary vector type must have a constructor taking (x,y,z)
+      and the arbitrary vector type must have a constructor taking (x,y,z). GenVector coordinate systems whose
+      constructors take other coordinates use SetXYZ() instead.
    */
    template <class ForeignVector>
    ForeignVector
    operator() (const  ForeignVector & v) const {
       DisplacementVector3D< Cartesian3D<double> > xyz(v);
       DisplacementVector3D< Cartesian3D<double> > rxyz = operator()(xyz);
-      return ForeignVector ( rxyz.X(), rxyz.Y(), rxyz.Z() );
+      return Impl::MakeFromXYZ<ForeignVector>(rxyz.X(), rxyz.Y(), rxyz.Z());
    }
 
    /**

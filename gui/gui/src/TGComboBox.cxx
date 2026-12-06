@@ -56,12 +56,7 @@ Selecting an item in the combobox will generate the event:
 #include <iostream>
 
 
-ClassImp(TGComboBoxPopup);
-ClassImp(TGComboBox);
 
-ClassImp(TGLineStyleComboBox);
-ClassImp(TGLineWidthComboBox);
-ClassImp(TGFontTypeComboBox);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a combo box popup frame.
@@ -79,6 +74,7 @@ TGComboBoxPopup::TGComboBoxPopup(const TGWindow *p, UInt_t w, UInt_t h,
    wattr.fBorderPixel = fgBlackPixel;
    wattr.fBorderWidth = 1;
    gVirtualX->ChangeWindowAttributes(fId, &wattr);
+   gVirtualX->SetWindowHint(fId, TVirtualX::kHintCombo);
 
    AddInput(kStructureNotifyMask);
    fEditDisabled = kEditDisable | kEditDisableGrab  | kEditDisableBtnEnable;

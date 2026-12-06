@@ -13,7 +13,6 @@
 #include "TStyle.h"
 #include "TVirtualPad.h"
 #include "TEfficiency.h"
-#include "Riostream.h"
 
 #include "TArrayD.h"
 #include "TVector.h"
@@ -24,7 +23,8 @@
 
 #include "TGraphMultiErrors.h"
 
-ClassImp(TGraphMultiErrors)
+#include <ostream>
+#include <vector>
 
 /** \class TGraphMultiErrors
     \ingroup Graphs

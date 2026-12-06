@@ -21,7 +21,7 @@
 #include "RooDirItem.h"
 #include "RooArgList.h"
 
-#include "RVersion.h"
+#include "ROOT/RVersion.hxx"
 #include "TMatrixFfwd.h"
 #include "TMatrixDSym.h"
 #include "TList.h"
@@ -33,9 +33,7 @@
 class RooArgSet ;
 class RooAbsPdf ;
 class RooPlot;
-class TObject ;
-class TH2 ;
-typedef RooArgSet* pRooArgSet ;
+class TH2;
 
 class RooFitResult : public TNamed, public RooPrintable, public RooDirItem {
 public:
@@ -143,7 +141,7 @@ public:
           const char *options= "ME") const {
     return plotOn(frame,par1.GetName(),par2.GetName(),options);
   }
-  RooPlot *plotOn(RooPlot *plot, const char *parName1, const char *parName2,
+  RooPlot *plotOn(RooPlot *frame, const char *parName1, const char *parName2,
         const char *options= "ME") const;
 
   /// Generate random perturbations of the final parameters using the covariance matrix.
@@ -171,29 +169,31 @@ public:
 
 protected:
 
+  void fillGlobalCorr() const ;
   void fillLegacyCorrMatrix() const ;
   void fillPrefitCorrMatrix();
   double correlation(Int_t row, Int_t col) const;
   double covariance(Int_t row, Int_t col) const;
 
-  Int_t    _status ;          ///< MINUIT status code
-  Int_t    _covQual ;         ///< MINUIT quality code of covariance matrix
-  Int_t    _numBadNLL ;       ///< Number calls with bad (zero,negative) likelihood
-  double _minNLL ;          ///< NLL at minimum
-  double _edm ;             ///< Estimated distance to minimum
+  Int_t _status = 0;                   ///< MINUIT status code
+  Int_t _covQual = 0;                  ///< MINUIT quality code of covariance matrix
+  Int_t _numBadNLL = 0;                ///< Number calls with bad (zero,negative) likelihood
+  double _minNLL = 0.0;                ///< NLL at minimum
+  double _edm = 0.0;                   ///< Estimated distance to minimum
   RooArgList* _constPars = nullptr;    ///< List of constant parameters
   RooArgList* _initPars = nullptr;     ///< List of floating parameters with initial values
   RooArgList* _finalPars = nullptr;    ///< List of floating parameters with final values
 
-  mutable RooArgList* _globalCorr = nullptr;   ///<! List of global correlation coefficients
+  mutable std::unique_ptr<RooArgList> _globalCorr; ///<! List of global correlation coefficients
   mutable TList       _corrMatrix ;   ///<! Correlation matrix (list of RooArgLists)
 
-  mutable RooArgList *_randomPars = nullptr; ///<! List of floating parameters with most recent random perturbation applied
-  mutable TMatrixF* _Lt = nullptr;           ///<! triangular matrix used for generate random perturbations
+  mutable std::unique_ptr<RooArgList>
+     _randomPars;                        ///<! List of floating parameters with most recent random perturbation applied
+  mutable std::unique_ptr<TMatrixF> _Lt; ///<! triangular matrix used for generate random perturbations
 
   TMatrixDSym* _CM = nullptr;  ///< Correlation matrix
   TMatrixDSym* _VM = nullptr;  ///< Covariance matrix
-  TVectorD* _GC = nullptr;     ///< Global correlation coefficients
+  mutable TVectorD* _GC = nullptr; ///< Global correlation coefficients, computed on demand if not set
 
   std::vector<std::pair<std::string,int> > _statusHistory ; ///< History of status codes
 

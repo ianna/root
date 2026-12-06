@@ -20,11 +20,10 @@
 #include "Fit/BinData.h"
 #include "TBuffer.h"
 
-ClassImp(TKDTreeBinning);
 
 /**
 \class TKDTreeBinning
-<- TKDTreeBinning - A class providing multidimensional binning ->
+A class providing multidimensional binning
 
 The class implements multidimensional binning by constructing a TKDTree inner structure from the
 data which is used as the bins.
@@ -35,7 +34,7 @@ The bin edges of d-dimensional data is a d-tet of the bin's thresholds. For exam
 edges of bin b is of the form of the following array: {xbmin, ybmin, zbmin}.
 You also have the possibility to sort the bins by their density.
 
-Details of usage can be found in `$ROOTSYS/tutorials/math/kdTreeBinning.C` and more information on
+kdTreeBinning.C and more information on
 the embedded TKDTree documentation.
 
 @ingroup MathCore
@@ -137,6 +136,9 @@ void TKDTreeBinning::SetNBins(UInt_t bins) {
          fDataBins = new TKDTreeID(fDataSize, fDim, fDataSize / (fNBins - remainingData)); // TKDTree input is data size, data dimension and the content size of bins ("bucket" size)
          SetTreeData();
          fDataBins->Build();
+         // Need to keep the number of bins consistent with the number of
+         // terminal nodes in the kd-tree.
+         fNBins = fDataBins->GetNNodes() + 1;
          SetBinsEdges();
          SetBinsContent();
       } else {
@@ -172,7 +174,7 @@ void TKDTreeBinning::SortBinsByDensity(Bool_t sortAsc) {
       }
       std::vector<Double_t> binMinEdges(fNBins * fDim);
       std::vector<Double_t> binMaxEdges(fNBins * fDim);
-      std::vector<UInt_t> binContent(fNBins );    // reajust also content (not needed bbut better in general!)
+      std::vector<UInt_t> binContent(fNBins );    // readjust also content (not needed but better in general!)
       fIndices.resize(fNBins);
       for (UInt_t i = 0; i < fNBins; ++i) {
          for (UInt_t j = 0; j < fDim; ++j) {
@@ -239,12 +241,13 @@ void TKDTreeBinning::SetTreeData() {
 }
 
 void TKDTreeBinning::SetBinsContent() {
-   // Sets the bins' content
+   // Sets the bins' content from the actual number of points in each terminal
+   // node of the kd-tree. All terminal nodes hold fBucketSize points except
+   // possibly the last one, so query the tree directly instead of guessing.
    fBinsContent.resize(fNBins);
+   UInt_t nTreeNodes = fDataBins->GetNNodes();
    for (UInt_t i = 0; i < fNBins; ++i)
-      fBinsContent[i] = fDataBins->GetBucketSize();
-   if ( fDataSize % fNBins != 0 )
-      fBinsContent[fNBins - 1] = fDataSize % (fNBins-1);
+      fBinsContent[i] = fDataBins->GetNPointsNode(i + nTreeNodes);
 }
 
 void TKDTreeBinning::SetBinsEdges() {
@@ -524,7 +527,7 @@ const Double_t * TKDTreeBinning::SortOneDimBinEdges(Bool_t sortAsc) {
 
    std::vector<Double_t> binMinEdges(fNBins );
    std::vector<Double_t> binMaxEdges(fNBins );
-   std::vector<UInt_t> binContent(fNBins );    // reajust also content (not needed but better in general!)
+   std::vector<UInt_t> binContent(fNBins );    // readjust also content (not needed but better in general!)
    fIndices.resize( fNBins );
    for (UInt_t i = 0; i < fNBins; ++i) {
       binMinEdges[i ] = fBinMinEdges[indices[i] ];

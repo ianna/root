@@ -11,7 +11,7 @@
 
 /**
  \class TDirectoryFile
- \ingroup IO
+ \ingroup io_files
 
  A ROOT file is structured in Directories (like a file system).
  Each Directory has a list of Keys (see TKeys) and a list of objects
@@ -23,8 +23,6 @@ End_Macro
  The structure of a file is shown in TFile::TFile
 */
 
-#include <iostream>
-#include "Strlen.h"
 #include "strlcpy.h"
 #include "TDirectoryFile.h"
 #include "TFile.h"
@@ -49,10 +47,12 @@ End_Macro
 #include "TVirtualMutex.h"
 #include "TEmulatedCollectionProxy.h"
 
+#include <iostream>
+#include <cstring>
+
 const UInt_t kIsBigFile = BIT(16);
 const Int_t  kMaxLen = 2048;
 
-ClassImp(TDirectoryFile);
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -153,7 +153,7 @@ void TDirectoryFile::InitDirectoryFile(TClass *cl)
          cl = IsA(); // NOLINT: silence clang-tidy warnings
       }
       TDirectory* motherdir = GetMotherDir();
-      fSeekParent  = f->GetSeekDir();
+      fSeekParent  = motherdir->GetSeekDir();
       Int_t nbytes = TDirectoryFile::Sizeof();
       TKey *key    = new TKey(fName,fTitle,cl,nbytes,motherdir);
       fNbytesName  = key->GetKeylen();
@@ -596,15 +596,16 @@ void TDirectoryFile::Close(Option_t *option)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Delete Objects or/and keys in a directory
-///
-/// Properties of the namecycle string:
-///   - namecycle has the format name;cycle
-///   - namecycle = "" is same as namecycle ="T*"
-///   - name  = * means all
-///   - cycle = * means all cycles (memory and keys)
-///   - cycle = "" or cycle = 9999 ==> apply to a memory object
-/// When name=* use T* to delete subdirectories also
+/// Delete Objects or/and keys in the current directory.
+/// 
+/// \param[in] namecycle Encodes the name and cycle of the objects to delete in
+/// the current directory (e.g. the top directory of a TFile)
+///   - <em>namecycle</em> has the format <em>name;cycle</em>.
+///   - <em>namecycle</em>="" is same as <em>namecycle</em>="T*"
+///   - <em>name</em>="*" means all objects, use "T*" to also delete subdirectories
+///   - <em>cycle</em>="*" means all cycles (memory and keys)
+///   - <em>cycle</em>="" or <em>cycle</em>="9999" ==> apply to a memory object
+///   - When <em>name</em>="*"" use "T*" to delete subdirectories also
 ///
 /// To delete one directory, you must specify the directory cycle,
 /// eg.  file.Delete("dir1;1");
@@ -620,8 +621,20 @@ void TDirectoryFile::Close(Option_t *option)
 /// |   *;*   | delete all objects from memory and file |
 /// |   T*;*  | delete all objects from memory and file and all subdirectories |
 ///
+/// \note For some objects, this method, which is used e.g. by rootrm,
+/// properly deletes the specified cycles of the object, but does not free any ‘dependent’
+/// data records (unless it is a TDirectoryFile). In other words, in these cases, Delete
+/// does not free all subdata records, but rather orphans them, ie. the file size is not
+/// reduced, and there is later no option to shrink it nor recover the disappeared ‘dependent’
+/// items. For example, deleting a TTree does not free up space from the directory since the
+/// underlying basket records are not recursively deleted. If this is wanted, one can call
+/// TTree::Delete("all") before calling TDirectoryFile::Delete(); file size won't
+/// shrink either, but more space will be left open for overwriting with other objects.
+/// See also Purge() documentation. A workaround to reduce filesize is to clone all
+/// objects (excluding those to be deleted) into a new TFile.
+///
 /// ## WARNING
-/// If the key to be deleted contains special characters ("+","^","?", etc
+/// If the key to be deleted contains special characters ("+","^","?", etc)
 /// that have a special meaning for the regular expression parser (see TRegexp)
 /// then you must specify 2 backslash characters to escape the regular expression.
 /// For example, if the key to be deleted is namecycle = "C++", you must call
@@ -775,7 +788,9 @@ void TDirectoryFile::FillBuffer(char *&buffer)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Find key with name keyname in the current directory
+/// Find key with name `keyname` in the current directory.
+/// `keyname` may be of the form name;cycle.
+/// See GetKey() for details on the semantics of this form.
 
 TKey *TDirectoryFile::FindKey(const char *keyname) const
 {
@@ -787,8 +802,10 @@ TKey *TDirectoryFile::FindKey(const char *keyname) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Find key with name keyname in the current directory or
+/// Find key with name `keyname` in the current directory or
 /// its subdirectories.
+/// `keyname` may be of the form name;cycle.
+/// See GetKey() for details on the semantics of this form.
 ///
 /// NOTE: that If a key is found, the directory containing the key becomes
 /// the current directory
@@ -898,31 +915,31 @@ TObject *TDirectoryFile::FindObjectAny(const char *aname) const
 /// |   foo    | get object named foo in memory if object is not in memory, try with highest cycle from file |
 /// |   foo;1  | get cycle 1 of foo on file |
 ///
-/// The retrieved object should in principle derive from TObject.
-/// If not, the function TDirectoryFile::Get<T> should be called.
-/// However, this function will still work for a non-TObject, provided that
-/// the calling application cast the return type to the correct type (which
-/// is the actual type of the object).
+/// \note The requested object needs to derive from TObject. Otherwise, a warning will be issued as in
+/// this case the function returns the begin address of the object and if multiple inheritance is in use, the
+/// caller can only reinterpret_cast to the "left" base classes.
+/// In the future, the function will return a nullptr if the underlying type cannot be cast to TObject*.
+/// For these reasons, always prefer the type-safe variant TDirectory::Get<T>(), see next section.
 ///
 /// ### The Get<T> Method
 /// The method Get<T> offers better protection and avoids the need for any
 /// cast:
 /// ~~~{.cpp}
 /// auto objPtr = directory->Get<MyClass>("some object");
-/// if (objPtr) { ... the object exist and inherits from MyClass ... }
+/// if (objPtr) { ... the object exists can be cast to MyClass ... }
 /// ~~~
 ///
 /// ### Very important note about inheritance
 /// In case the class of this object derives from TObject but not
 /// as a first inheritance, one must use dynamic_cast<>().
 ///
-/// #### Example 1 - Normal case:
+/// #### Example 1 - Simple case:
 ///
 ///     class MyClass : public TObject, public AnotherClass
 ///
-/// then on return, one can adopt a C style cast:
+/// then on return, the object can be cast statically:
 ///
-///     auto objPtr = (MyClass*)directory->Get("some object of MyClass");
+///     auto objPtr = static_cast<MyClass*>(directory->Get("some object of MyClass"));
 ///
 /// #### Example 2 - Special case:
 ///
@@ -984,6 +1001,12 @@ TObject *TDirectoryFile::Get(const char *namecycle)
       for (auto key: TRangeDynCast<TKey>(*keyList)) {
          if (key && !strcmp(key->GetName(), namobj)
              && (cycle == 9999 || cycle == key->GetCycle())) {
+            if (TClass *cl = TClass::GetClass(key->GetClassName()); cl && !cl->IsTObject()) {
+               Warning("Get",
+                       "The object '%s' of type '%s' does not derive from TObject. Using Get() for such objects is "
+                       "deprecated, since the returned pointer is not a valid TObject*. Use Get<%s>(\"%s\").",
+                       namobj, key->GetClassName(), key->GetClassName(), namecycle);
+            }
             TDirectory::TContext ctxt(this);
             return key->ReadObj();
          }
@@ -1006,7 +1029,7 @@ TObject *TDirectoryFile::Get(const char *namecycle)
 /// The calling application must cast the returned object to
 /// the final type, e.g.
 ///
-///   auto objPtr = (MyClass*)directory->GetObject("some object of MyClass");
+///   auto objPtr = reinterpret_cast<MyClass*>(directory->GetObject("some object of MyClass"));
 
 void *TDirectoryFile::GetObjectUnchecked(const char *namecycle)
 {
@@ -1014,13 +1037,12 @@ void *TDirectoryFile::GetObjectUnchecked(const char *namecycle)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// See documentation of TDirectoryFile::GetObjectCheck(const char *namecycle, const TClass *cl)
+/// See documentation of TDirectoryFile::GetObjectChecked(const char*,const TClass*).
 
 void *TDirectoryFile::GetObjectChecked(const char *namecycle, const char* classname)
 {
    return GetObjectChecked(namecycle,TClass::GetClass(classname));
 }
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Return pointer to object identified by namecycle if and only if the actual
@@ -1035,7 +1057,7 @@ void *TDirectoryFile::GetObjectChecked(const char *namecycle, const char* classn
 /// The calling application must cast the returned pointer to
 /// the type described by the 2 arguments (i.e. cl):
 ///
-/// auto objPtr = (MyClass*)directory->GetObjectChecked("some object of MyClass","MyClass"));
+/// auto objPtr = reinterpret_cast<MyClass*>(directory->GetObjectChecked("some object of MyClass","MyClass"));
 ///
 /// Note: We recommend using the method TDirectoryFile::Get<T>:
 /// ~~~{.cpp}
@@ -1130,7 +1152,8 @@ Int_t TDirectoryFile::GetBufferSize() const
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return pointer to key with name,cycle
+/// Return pointer to key with name,cycle. If no key exists with the specified
+/// cycle, returns the key with the highest cycle that is lower than the requested cycle.
 ///
 ///  if cycle = 9999 returns highest cycle
 
@@ -1241,7 +1264,9 @@ TFile *TDirectoryFile::OpenFile(const char *name, Option_t *option,const char *f
 /// Create a sub-directory "a" or a hierarchy of sub-directories "a/b/c/...".
 ///
 /// @param name the name or hierarchy of the subdirectory ("a" or "a/b/c")
-/// @param title the title
+/// @param title the title of the directory. For hierarchies, this is only applied
+/// to the innermost directory (so if `name == "a/b/c"` and `title == "my dir"`,
+/// only `c` will have the title `"my dir"`).
 /// @param returnExistingDirectory if key-name is already existing, the returned
 /// value points to preexisting sub-directory if true and to `nullptr` if false.
 /// @return a pointer to the created sub-directory, not to the top sub-directory
@@ -1267,10 +1292,11 @@ TDirectory *TDirectoryFile::mkdir(const char *name, const char *title, Bool_t re
       TDirectoryFile *tmpdir = nullptr;
       GetObject(workname.Data(), tmpdir);
       if (!tmpdir) {
-         tmpdir = (TDirectoryFile*)mkdir(workname.Data(),title);
+         // We give all intermediate directories a default title, as `title` is only given to the innermost dir.
+         tmpdir = (TDirectoryFile *)mkdir(workname.Data(), "");
          if (!tmpdir) return nullptr;
       }
-      return tmpdir->mkdir(slash + 1);
+      return tmpdir->mkdir(slash + 1, title, returnExistingDirectory);
    }
 
    TDirectory::TContext ctxt(this);
@@ -1990,64 +2016,12 @@ Int_t TDirectoryFile::WriteTObject(const TObject *obj, const char *name, Option_
    return nbytes;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Write object from pointer of class classname in this directory.
-///
-/// obj may not derive from TObject. See TDirectoryFile::WriteTObject for comments
-///
-/// ## Very important note
-/// The value passed as 'obj' needs to be from a pointer to the type described by classname.
-/// For example:
-/// ~~~{.cpp}
-/// TopClass *top;
-/// BottomClass *bottom;
-/// top = bottom;
-/// ~~~
-/// you can do:
-/// ~~~{.cpp}
-/// directory->WriteObjectAny(top,"top","name of object");
-/// directory->WriteObjectAny(bottom,"bottom","name of object");
-/// ~~~
-/// <b>BUT YOU CAN NOT DO</b> the following since it will fail with multiple inheritance:
-/// ~~~{.cpp}
-/// directory->WriteObjectAny(top,"bottom","name of object");
-/// ~~~
-/// We <b>STRONGLY</b> recommend to use
-/// ~~~{.cpp}
-/// TopClass *top = ....;
-/// directory->WriteObject(top,"name of object")
-/// ~~~
-/// See also remarks in TDirectoryFile::WriteTObject
-
-Int_t TDirectoryFile::WriteObjectAny(const void *obj, const char *classname, const char *name, Option_t *option, Int_t bufsize)
+Int_t TDirectoryFile::WriteObjectAny(const void *obj, const TClass *cl,
+                                     std::pair<const char *, const char *> nameAndTitle, Option_t *option,
+                                     Int_t bufsize)
 {
-   TClass *cl = TClass::GetClass(classname);
-   if (!cl) {
-      TObject *info_obj = *(TObject**)obj;
-      TVirtualStreamerInfo *info = dynamic_cast<TVirtualStreamerInfo*>(info_obj);
-      if (!info) {
-         Error("WriteObjectAny","Unknown class: %s",classname);
-         return 0;
-      } else {
-         cl = info->GetClass();
-      }
-   }
-   return WriteObjectAny(obj,cl,name,option,bufsize);
-}
+   const auto [name, title] = nameAndTitle;
 
-////////////////////////////////////////////////////////////////////////////////
-/// Write object of class with dictionary cl in this directory.
-///
-/// obj may not derive from TObject
-/// To get the TClass* cl pointer, one can use
-///
-///     TClass *cl = TClass::GetClass("classname");
-///
-/// An alternative is to call the function WriteObjectAny above.
-/// see TDirectoryFile::WriteTObject for comments
-
-Int_t TDirectoryFile::WriteObjectAny(const void *obj, const TClass *cl, const char *name, Option_t *option, Int_t bufsize)
-{
    TDirectory::TContext ctxt(this);
 
    if (!fFile) return 0;
@@ -2116,6 +2090,7 @@ Int_t TDirectoryFile::WriteObjectAny(const void *obj, const TClass *cl, const ch
       oldkey = GetKey(oname);
    }
    key = fFile->CreateKey(this, obj, cl, oname, bsize);
+   key->SetTitle(title);
    if (newName) delete [] newName;
 
    if (!key->GetSeekKey()) {
@@ -2133,6 +2108,67 @@ Int_t TDirectoryFile::WriteObjectAny(const void *obj, const TClass *cl, const ch
    }
 
    return nbytes;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Write object from pointer of class classname in this directory.
+///
+/// obj may not derive from TObject. See TDirectoryFile::WriteTObject for comments
+///
+/// ## Very important note
+/// The value passed as 'obj' needs to be from a pointer to the type described by classname.
+/// For example:
+/// ~~~{.cpp}
+/// TopClass *top;
+/// BottomClass *bottom;
+/// top = bottom;
+/// ~~~
+/// you can do:
+/// ~~~{.cpp}
+/// directory->WriteObjectAny(top,"top","name of object");
+/// directory->WriteObjectAny(bottom,"bottom","name of object");
+/// ~~~
+/// <b>BUT YOU CAN NOT DO</b> the following since it will fail with multiple inheritance:
+/// ~~~{.cpp}
+/// directory->WriteObjectAny(top,"bottom","name of object");
+/// ~~~
+/// We <b>STRONGLY</b> recommend to use
+/// ~~~{.cpp}
+/// TopClass *top = ....;
+/// directory->WriteObject(top,"name of object")
+/// ~~~
+/// See also remarks in TDirectoryFile::WriteTObject
+
+Int_t TDirectoryFile::WriteObjectAny(const void *obj, const char *classname, const char *name, Option_t *option, Int_t bufsize)
+{
+   TClass *cl = TClass::GetClass(classname);
+   if (!cl) {
+      TObject *info_obj = *(TObject**)obj;
+      TVirtualStreamerInfo *info = dynamic_cast<TVirtualStreamerInfo*>(info_obj);
+      if (!info) {
+         Error("WriteObjectAny","Unknown class: %s",classname);
+         return 0;
+      } else {
+         cl = info->GetClass();
+      }
+   }
+   return WriteObjectAny(obj,cl,name,option,bufsize);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Write object of class with dictionary cl in this directory.
+///
+/// obj may not derive from TObject
+/// To get the TClass* cl pointer, one can use
+///
+///     TClass *cl = TClass::GetClass("classname");
+///
+/// An alternative is to call the function WriteObjectAny above.
+/// see TDirectoryFile::WriteTObject for comments
+
+Int_t TDirectoryFile::WriteObjectAny(const void *obj, const TClass *cl, const char *name, Option_t *option, Int_t bufsize)
+{
+   return WriteObjectAny(obj, cl, {name, ""}, option, bufsize);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

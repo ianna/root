@@ -26,9 +26,8 @@
 #include "TGTextEntry.h"
 #include "TGLabel.h"
 #include "TColor.h"
+#include "TVirtualX.h"
 
-ClassImp(TGTable);
-ClassImp(TTableRange);
 
 
 /** \class TGTable
@@ -170,9 +169,9 @@ TGTable::TGTable(const TGWindow *p, Int_t id, TVirtualTableInterface *interface,
 
    // To be done: GetBackground colors for .rootrc
    SetBackgroundColor(GetWhitePixel());
-   fEvenRowBackground = TColor::RGB2Pixel(204, 255, 204);
-   fOddRowBackground  = TColor::RGB2Pixel(255, 255, 255);
-   fHeaderBackground  = TColor::RGB2Pixel(204, 204, 255);
+   fEvenRowBackground = TVirtualX::RGB2Pixel(204, 255, 204);
+   fOddRowBackground  = TVirtualX::RGB2Pixel(255, 255, 255);
+   fHeaderBackground  = TVirtualX::RGB2Pixel(204, 204, 255);
 
    fCurrentRange->fXbr = ncolumns;
    fCurrentRange->fYbr = nrows;
@@ -1309,9 +1308,9 @@ void TGTable::SetHeaderBackground(Pixel_t pixel)
 
 void TGTable::SetDefaultColors()
 {
-   SetEvenRowBackground(TColor::RGB2Pixel(204, 255, 204));
-   SetOddRowBackground(TColor::RGB2Pixel(255, 255, 255));
-   SetHeaderBackground(TColor::RGB2Pixel(204, 204, 255));
+   SetEvenRowBackground(TVirtualX::RGB2Pixel(204, 255, 204));
+   SetOddRowBackground(TVirtualX::RGB2Pixel(255, 255, 255));
+   SetHeaderBackground(TVirtualX::RGB2Pixel(204, 204, 255));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1341,8 +1340,8 @@ void TGTable::GotoTableRange(Int_t xtl,  Int_t ytl, Int_t xbr,  Int_t ybr)
       return;
    }
 
-   Int_t nrows    = TMath::Abs(ybr - ytl);
-   Int_t ncolumns = TMath::Abs(xbr - xtl);
+   Int_t nrows    = std::abs(ybr - ytl);
+   Int_t ncolumns = std::abs(xbr - xtl);
 
    if (xtl > xbr) {
       Info("TGTable::GotoTableRange","Swapping x-range boundries");
@@ -1363,7 +1362,7 @@ void TGTable::GotoTableRange(Int_t xtl,  Int_t ytl, Int_t xbr,  Int_t ybr)
       xbr = ncolumns;
       if (xbr > (Int_t)fDataRange->fXbr) {
          xbr = fDataRange->fXbr;
-         ncolumns = TMath::Abs(xbr - xtl);
+         ncolumns = std::abs(xbr - xtl);
       }
    }
 
@@ -1373,7 +1372,7 @@ void TGTable::GotoTableRange(Int_t xtl,  Int_t ytl, Int_t xbr,  Int_t ybr)
       ybr = nrows;
       if (ybr > (Int_t)fDataRange->fYbr) {
          ybr = fDataRange->fYbr;
-         nrows =  TMath::Abs(ybr - ytl);
+         nrows =  std::abs(ybr - ytl);
       }
    }
 
@@ -1401,8 +1400,8 @@ void TGTable::GotoTableRange(Int_t xtl,  Int_t ytl, Int_t xbr,  Int_t ybr)
       }
    }
 
-   nrows    = TMath::Abs(ybr - ytl);
-   ncolumns = TMath::Abs(xbr - xtl);
+   nrows    = std::abs(ybr - ytl);
+   ncolumns = std::abs(xbr - xtl);
 
    // Resize rows and columns if needed
    ResizeTable(nrows, ncolumns);

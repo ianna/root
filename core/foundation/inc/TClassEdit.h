@@ -15,7 +15,8 @@
 
 #include <ROOT/RConfig.hxx>
 #include "RConfigure.h"
-#include <stdlib.h>
+#include <cstdlib>
+#include <stdexcept>
 #ifdef R__WIN32
 #ifndef UNDNAME_COMPLETE
 #define UNDNAME_COMPLETE 0x0000
@@ -90,24 +91,6 @@ namespace TClassEdit {
       kDropHash         = 1<<13 /* Drop the hash if applies to the collection */
    };
 
-   enum ESTLType {
-      kNotSTL            = ROOT::kNotSTL,
-      kVector            = ROOT::kSTLvector,
-      kList              = ROOT::kSTLlist,
-      kForwardlist       = ROOT::kSTLforwardlist,
-      kDeque             = ROOT::kSTLdeque,
-      kMap               = ROOT::kSTLmap,
-      kMultiMap          = ROOT::kSTLmultimap,
-      kSet               = ROOT::kSTLset,
-      kMultiSet          = ROOT::kSTLmultiset,
-      kUnorderedSet      = ROOT::kSTLunorderedset,
-      kUnorderedMultiSet = ROOT::kSTLunorderedmultiset,
-      kUnorderedMap      = ROOT::kSTLunorderedmap,
-      kUnorderedMultiMap = ROOT::kSTLunorderedmultimap,
-      kBitSet            = ROOT::kSTLbitset,
-      kEnd               = ROOT::kSTLend
-   };
-
    enum class EComplexType : short {
       kNone,
       kDouble,
@@ -123,6 +106,7 @@ namespace TClassEdit {
       TInterpreterLookupHelper() { }
       virtual ~TInterpreterLookupHelper();
 
+      virtual bool CheckInClassTable(const std::string &, std::string &) = 0;
       virtual bool ExistingTypeCheck(const std::string & /*tname*/,
                                      std::string & /*result*/) = 0;
       virtual void GetPartiallyDesugaredName(std::string & /*nameLong*/) = 0;
@@ -151,6 +135,51 @@ namespace TClassEdit {
    private:
       TSplitType(const TSplitType&) = delete;
       TSplitType &operator=(const TSplitType &) = delete;
+   };
+
+   /// A RAII helper to remove and readd enclosing _Atomic()
+   /// It expects no spaces at the beginning or end of the string
+   class AtomicTypeNameHandlerRAII {
+   public:
+      enum class EBehavior : short {
+         kDetectStripReadd, // Detect if the _Atomic specifier is used, if yes, strip it and re-add it in the dtor
+         kDetectStrip,      // Detect if the _Atomic specifier is used, if yes, strip it
+         kReadd,            // Re-add the _Atomic specifier in the dtor
+         kNoOp              // Do nothing
+      };
+
+   private:
+      std::string &fTypeName;
+      bool fIsAtomic = false;
+      EBehavior fBehavior;
+      const char *fgPrefix = "_Atomic(";
+
+   public:
+      AtomicTypeNameHandlerRAII(std::string &typeName, EBehavior behavior = EBehavior::kDetectStripReadd)
+         : fTypeName(typeName), fBehavior(behavior)
+      {
+         if (fBehavior == EBehavior::kReadd || fBehavior == EBehavior::kNoOp)
+            return;
+         if (0 == fTypeName.find(fgPrefix)) {
+            fIsAtomic = true;
+            if (fBehavior == EBehavior::kDetectStrip || fBehavior == EBehavior::kDetectStripReadd) {
+               fTypeName.erase(0, 8);
+               if (0 == fTypeName.size() || ')' != fTypeName[fTypeName.size() - 1]) {
+                  throw std::runtime_error("Cannot remove substring \")\" at the end of typename \"" + typeName + "\"");
+               }
+               fTypeName.pop_back();
+            }
+         }
+      }
+
+      bool IsAtomic() { return fIsAtomic; }
+
+      ~AtomicTypeNameHandlerRAII()
+      {
+         if (fBehavior == EBehavior::kReadd || (fBehavior == EBehavior::kDetectStripReadd && fIsAtomic)) {
+            fTypeName = fgPrefix + fTypeName + ")";
+         }
+      }
    };
 
    void        Init(TClassEdit::TInterpreterLookupHelper *helper);
@@ -189,12 +218,12 @@ namespace TClassEdit {
    {
       return 0 == name.compare(0, 17, "std::__pair_base<") || 0 == name.compare(0, 12, "__pair_base<");
    }
-   inline std::string GetUniquePtrType(std::string_view name)
+   inline std::string R__DEPRECATED(6, 46, "not needed anymore") GetUniquePtrType(std::string_view name)
    {
       // Find the first template parameter
       std::vector<std::string> v;
       int i;
-      GetSplit(name.data(), v, i);
+      GetSplit(std::string(name).c_str(), v, i);
       return v[1];
    }
    std::string GetNameForIO(const std::string& templateInstanceName,

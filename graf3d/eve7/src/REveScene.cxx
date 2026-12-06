@@ -15,11 +15,15 @@
 #include <ROOT/REveTrans.hxx>
 #include <ROOT/REveRenderData.hxx>
 #include <ROOT/REveClient.hxx>
+#include <ROOT/REveUtil.hxx>
 #include <ROOT/RWebWindow.hxx>
 
 #include <cassert>
+#include <map>
+#include <set>
+#include <string>
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 namespace REX = ROOT::Experimental;
@@ -56,7 +60,7 @@ REveScene::~REveScene()
 }
 //------------------------------------------------------------------------------
 
-int REveScene::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+int REveScene::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    j["Mandatory"] = fMandatory;
    j["IsOverlay"] = fIsOverlay;
@@ -141,26 +145,26 @@ void REveScene::StreamElements()
    fElsWithBinaryData.clear();
    fTotalBinarySize = 0;
 
-   nlohmann::json jarr = nlohmann::json::array();
+   REveJson jarr = REveJson::array();
 
-   nlohmann::json jhdr = {};
+   REveJson jhdr = {};
    jhdr["content"]  = "REveScene::StreamElements";
    jhdr["fSceneId"] = fElementId;
 
    if (!fCommands.empty()) {
-      jhdr["commands"] = nlohmann::json::array();
+      jhdr["commands"] = REveJson::array();
       for (auto &&cmd : fCommands) {
-         nlohmann::json jcmd = {};
+         REveJson jcmd = {};
          jcmd["name"]  = cmd.fName;
          jcmd["icon"] = cmd.fIcon;
          jcmd["elementid"] = cmd.fElementId;
          jcmd["elementclass"] = cmd.fElementClass;
          jcmd["func"] = cmd.fAction; // SL: may be not needed on client side, can use name
-         jhdr["commands"].push_back(jcmd);
+         jhdr["commands"].push_back(std::move(jcmd));
       }
    }
 
-   jarr.push_back(jhdr);
+   jarr.push_back(std::move(jhdr));
 
    StreamJsonRecurse(this, jarr);
    // for (auto &c : fChildren)
@@ -181,13 +185,14 @@ void REveScene::StreamElements()
    jarr.front()["fTotalBinarySize"] = fTotalBinarySize;
 
    fOutputJson = jarr.dump();
+   REveUtil::AppendServerTime(fOutputJson); // stamped again just before each send
 }
 
-void REveScene::StreamJsonRecurse(REveElement *el, nlohmann::json &jarr)
+void REveScene::StreamJsonRecurse(REveElement *el, REveJson &jarr)
 {
-   nlohmann::json jobj = {};
+   REveJson jobj = {};
    Int_t rd_size = el->WriteCoreJson(jobj, fTotalBinarySize);
-   jarr.push_back(jobj);
+   jarr.push_back(std::move(jobj));
 
    // If this is another scene, do not stream additional details.
    // It should be requested / subscribed to independently.
@@ -199,7 +204,7 @@ void REveScene::StreamJsonRecurse(REveElement *el, nlohmann::json &jarr)
 
    if (rd_size > 0)
    {
-      assert (rd_size % 4 == 0);
+      assert(rd_size % REveRenderData::kAlign == 0);
 
       fTotalBinarySize += rd_size;
       fElsWithBinaryData.push_back(el);
@@ -228,6 +233,38 @@ void REveScene::StreamJsonRecurse(REveElement *el, nlohmann::json &jarr)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Move every element whose only pending change is kCBTrans from the change
+/// list into `arr`, for REveManager::SendMotionChanges(). The remaining
+/// elements are streamed as ordinary, acknowledged scene changes.
+
+void REveScene::StreamMotionChanges(REveJson &arr)
+{
+   if (fChangedElements.empty())
+      return;
+
+   List_t keep;
+
+   for (auto &el : fChangedElements) {
+      if (el->GetChangeBits() != REveElement::kCBTrans) {
+         keep.push_back(el);
+         continue;
+      }
+
+      REveJson jobj = {};
+      // clang-format off
+      jobj["fElementId"] = el->GetElementId();
+      jobj["fSceneId"]   = GetElementId();
+      // clang-format on
+      el->WriteTransJson(jobj);
+      arr.push_back(std::move(jobj));
+
+      el->ClearStamps();
+   }
+
+   fChangedElements.swap(keep);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 //
 /// Prepare data for sending element changes
 //
@@ -235,28 +272,99 @@ void REveScene::StreamJsonRecurse(REveElement *el, nlohmann::json &jarr)
 
 void REveScene::StreamRepresentationChanges()
 {
-   fElsWithBinaryData.clear();
    fTotalBinarySize = 0;
 
-   nlohmann::json jarr = nlohmann::json::array();
+   REveJson jarr = REveJson::array();
 
-   nlohmann::json jhdr = {};
+   REveJson jhdr = {};
    jhdr["content"]  = "ElementsRepresentaionChanges";
    jhdr["fSceneId"] = fElementId;
 
-   jhdr["removedElements"] = nlohmann::json::array();
+   jhdr["removedElements"] = REveJson::array();
    for (auto &re : fRemovedElements)
       jhdr["removedElements"].push_back(re);
 
    jhdr["numRepresentationChanged"] = fChangedElements.size();
 
-   // jarr.push_back(jhdr);
+   // The blocks of the binary message, in the order of their offsets: the
+   // whole render data of an element, or, for kCBRenderEntries, the entries
+   // named in the set.
+   struct Block {
+      REveElement *fEl;
+      bool fFull;
+      std::set<std::string> fTags;
+   };
+   std::vector<Block> blocks;
+
+   auto writeFull = [&](REveElement *el, REveJson &jobj) {
+      Int_t rd_size = el->WriteCoreJson(jobj, fTotalBinarySize);
+      if (rd_size) {
+         assert(rd_size % REveRenderData::kAlign == 0);
+         fTotalBinarySize += rd_size;
+         blocks.push_back({el, true, {}});
+      }
+   };
+
+   // kCBRenderEntries: the stamped entries, rebuilt, described and reserved.
+   // Returns false when their shapes changed or the element has no render
+   // data yet, and the element needs a full update instead.
+   auto writeEntries = [&](REveElement *el, REveJson &jobj) -> bool {
+      const auto &tags = el->GetChangedEntryTags();
+      const REveRenderData *old_rd = el->GetRenderData();
+      if (!old_rd)
+         return false;
+      // The shape of an entry, see REveElement::BuildRenderEntries(). While it
+      // holds, the client keeps the entry's texture or attribute and replaces
+      // the contents only.
+      struct Shape {
+         REveRenderData::EType fType;
+         int fItemSize;
+         size_t fNElements;
+         size_t fBytes;
+         REveRenderData::ETexFormat fTex;
+         int fW, fH;
+         std::vector<std::pair<UInt_t, UInt_t>> fRanges;
+         bool operator==(const Shape &o) const
+         {
+            return fType == o.fType && fItemSize == o.fItemSize && fNElements == o.fNElements && fBytes == o.fBytes &&
+                   fTex == o.fTex && fW == o.fW && fH == o.fH && fRanges == o.fRanges;
+         }
+      };
+      auto shapes = [&](const REveRenderData *rd) {
+         std::map<std::string, Shape> m;
+         for (auto &t : tags)
+            if (auto e = rd->Find(t))
+               m[t] = {e->GetType(),      e->GetItemSize(), e->NElements(), e->Bytes(),
+                       e->GetTexFormat(), e->GetTexW(),     e->GetTexH(),   e->RefRanges()};
+         return m;
+      };
+      const auto before = shapes(old_rd);
+      const std::string rnr_func = old_rd->GetRnrFunc();
+      el->BuildRenderEntries(tags);
+      const REveRenderData *rd = el->GetRenderData();
+      if (!rd || rd->GetRnrFunc() != rnr_func || shapes(rd) != before)
+         return false;
+
+      REveJson jrd = {};
+      jrd["rnr_offset"] = fTotalBinarySize;
+      jrd["rnr_func"] = rd->GetRnrFunc();
+      rd->WriteJson(jrd, tags);
+      jobj["render_data"] = std::move(jrd);
+
+      Int_t rd_size = rd->GetBinarySize(tags);
+      if (rd_size) {
+         assert(rd_size % REveRenderData::kAlign == 0);
+         fTotalBinarySize += rd_size;
+         blocks.push_back({el, false, tags});
+      }
+      return true;
+   };
 
    for (auto &el: fChangedElements)
    {
       UChar_t bits = el->GetChangeBits();
 
-      nlohmann::json jobj = {};
+      REveJson jobj = {};
       jobj["fElementId"] = el->GetElementId();
       jobj["changeBit"]  = bits;
 
@@ -268,12 +376,7 @@ void REveScene::StreamRepresentationChanges()
                  el->GetCName(), bits);
          }
 
-         Int_t rd_size = el->WriteCoreJson(jobj, fTotalBinarySize);
-         if (rd_size) {
-            assert (rd_size % 4 == 0);
-            fTotalBinarySize += rd_size;
-            fElsWithBinaryData.push_back(el);
-         }
+         writeFull(el, jobj);
       }
       else
       {
@@ -283,17 +386,25 @@ void REveScene::StreamRepresentationChanges()
           jobj["fRnrChildren"] = el->GetRnrChildren();
         }
 
-        if (bits & kCBColorSelection)
-        {
-          el->WriteCoreJson(jobj, -1);
+        if (bits & kCBCoreJson) {
+           el->WriteCoreJson(jobj, -1);
         }
 
-        if (bits & kCBTransBBox)
-        {
+        if (bits & kCBTrans) {
+           el->WriteTransJson(jobj);
+        }
+
+        if ((bits & kCBRenderEntries) && !writeEntries(el, jobj)) {
+           // The shapes changed: send what kCBObjProps would. A stamped
+           // kCBObjProps resets the bounding box in AddStamp(), so the
+           // fallback resets it here.
+           jobj["changeBit"] = bits | kCBObjProps;
+           el->ResetBBox();
+           writeFull(el, jobj);
         }
       }
 
-      jarr.push_back(jobj);
+      jarr.push_back(std::move(jobj));
 
       el->ClearStamps();
    }
@@ -305,8 +416,10 @@ void REveScene::StreamRepresentationChanges()
    fOutputBinary.resize(fTotalBinarySize);
    Int_t off = 0;
 
-   for (auto &e : fElsWithBinaryData) {
-      auto rd_size = e->fRenderData->Write(&fOutputBinary[off], fOutputBinary.size() - off);
+   for (auto &b : blocks) {
+      const int left = fOutputBinary.size() - off;
+      auto rd_size = b.fFull ? b.fEl->fRenderData->Write(&fOutputBinary[off], left)
+                             : b.fEl->fRenderData->Write(&fOutputBinary[off], left, b.fTags);
 
       off += rd_size;
    }
@@ -314,8 +427,9 @@ void REveScene::StreamRepresentationChanges()
 
    jhdr["fTotalBinarySize"] = fTotalBinarySize;
 
-   nlohmann::json msg = { {"header", jhdr}, {"arr", jarr}};
+   REveJson msg = {{"header", jhdr}, {"arr", jarr}};
    fOutputJson = msg.dump();
+   REveUtil::AppendServerTime(fOutputJson); // stamped again just before each send
 
    if (gDebug > 0)
       Info("REveScene::StreamRepresentationChanges", "class: %s  changes %s ...", GetCName(),  msg.dump(1).c_str() );
@@ -325,6 +439,7 @@ void REveScene::SendChangesToSubscribers()
 {
    for (auto && client : fSubscribers) {
       if (!fOutputJson.empty()) {
+         REveUtil::StampServerTime(fOutputJson);
          if (gDebug > 0)
             printf("   sending json, len = %d --> to conn_id = %d\n", (int) fOutputJson.size(), client->fId);
          client->fWebWindow->Send(client->fId, fOutputJson);
@@ -336,6 +451,17 @@ void REveScene::SendChangesToSubscribers()
       }
       REX::gEve->SceneSubscriberWaitingResponse(client->fId);
    }
+   ClearOutput();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Drop the output of the last StreamElements() or
+/// StreamRepresentationChanges() once it has been sent, so that the next
+/// SendChangesToSubscribers() does not send it again. REveManager calls this
+/// after streaming a scene directly to one new connection.
+
+void REveScene::ClearOutput()
+{
    fOutputJson.clear();
    fOutputBinary.clear();
    fTotalBinarySize = 0;

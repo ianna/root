@@ -4,39 +4,41 @@
 
 #include <RooStats/HistFactory/Measurement.h>
 #include <RooStats/HistFactory/MakeModelAndMeasurementsFast.h>
-#include <RooStats/HistFactory/Sample.h>
+#ifdef HISTFACTORY_XML
+#include <RooStats/HistFactory/ConfigParser.h>
+#endif
 #include <RooFit/ModelConfig.h>
 
-#include <RooFitHS3/JSONIO.h>
-#include <RooFitHS3/RooJSONFactoryWSTool.h>
-
-#include <RooFit/Detail/NormalizationHelpers.h>
-#include <RooDataHist.h>
-#include <RooWorkspace.h>
 #include <RooArgSet.h>
-#include <RooSimultaneous.h>
+#include <RooDataHist.h>
+#include <RooEvaluatorWrapper.h>
+#include <RooFit/Detail/NormalizationHelpers.h>
+#include <RooFit/Evaluator.h>
+#include <RooFitResult.h>
+#include <RooHelpers.h>
+#include <RooMinimizer.h>
+#include <RooPlot.h>
 #include <RooRealSumPdf.h>
 #include <RooRealVar.h>
-#include <RooHelpers.h>
-#include <RooFitResult.h>
-#include <RooPlot.h>
-#include <RooFit/Evaluator.h>
+#include <RooSimultaneous.h>
+#include <RooWorkspace.h>
 
 #include <TROOT.h>
 #include <TFile.h>
+#include <TH1D.h>
+#include <TMath.h>
 #include <TCanvas.h>
+#include <TSystem.h>
 #include <gtest/gtest.h>
 
 #include "../../roofitcore/test/gtest_wrapper.h"
 
+#include <cmath>
 #include <set>
 
 namespace {
 
-// If the JSON files should be written out for debugging purpose.
-const bool writeJsonFiles = false;
-
-std::vector<double> getValues(RooAbsReal const &real, RooRealVar &obs, bool normalize, bool useBatchMode)
+std::vector<double> getValues(RooAbsReal const &real, RooRealVar &obs, bool normalize)
 {
    RooArgSet normSet{obs};
 
@@ -49,10 +51,6 @@ std::vector<double> getValues(RooAbsReal const &real, RooRealVar &obs, bool norm
       out.push_back(normalize ? real.getVal(normSet) : real.getVal());
    }
 
-   if (useBatchMode == false) {
-      return out;
-   }
-
    std::unique_ptr<RooAbsReal> clone;
    if (normalize) {
       clone = RooFit::Detail::compileForNormSet<RooAbsReal>(real, obs);
@@ -63,6 +61,10 @@ std::vector<double> getValues(RooAbsReal const &real, RooRealVar &obs, bool norm
    RooFit::Evaluator evaluator(*clone);
    evaluator.setInput(obs.GetName(), binCenters, false);
    std::span<const double> results = evaluator.run();
+   // The scalar getVal() has to agree with the vectorized evaluation.
+   for (std::size_t i = 0; i < out.size(); ++i) {
+      EXPECT_NEAR(out[i], results[i], 1e-12 * std::abs(results[i])) << "bin " << i << ", normalize = " << normalize;
+   }
    out.assign(results.begin(), results.end());
    return out;
 }
@@ -86,14 +88,10 @@ TEST(Sample, CopyAssignment)
 
 TEST(HistFactory, Read_ROOT6_16_Model)
 {
-   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumIntegration, true};
+   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumericIntegration, true};
 
    std::string filename = "./ref_6.16_example_UsingC_channel1_meas_model.root";
    std::unique_ptr<TFile> file(TFile::Open(filename.c_str()));
-   if (!file || !file->IsOpen()) {
-      filename = TROOT::GetRootSys() + "/roofit/histfactory/test/" + filename;
-      file.reset(TFile::Open(filename.c_str()));
-   }
 
    ASSERT_TRUE(file && file->IsOpen());
    RooWorkspace *ws;
@@ -115,14 +113,10 @@ TEST(HistFactory, Read_ROOT6_16_Model)
 
 TEST(HistFactory, Read_ROOT6_16_Combined_Model)
 {
-   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumIntegration, true};
+   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING, 0u, RooFit::NumericIntegration, true};
 
    std::string filename = "./ref_6.16_example_UsingC_combined_meas_model.root";
    std::unique_ptr<TFile> file(TFile::Open(filename.c_str()));
-   if (!file || !file->IsOpen()) {
-      filename = TROOT::GetRootSys() + "/roofit/histfactory/test/" + filename;
-      file.reset(TFile::Open(filename.c_str()));
-   }
 
    ASSERT_TRUE(file && file->IsOpen());
    RooWorkspace *ws;
@@ -144,7 +138,12 @@ TEST(HistFactory, Read_ROOT6_16_Combined_Model)
 
 /// What kind of model is set up. Use this to instantiate
 /// a test suite.
-enum class MakeModelMode { OverallSyst, HistoSyst, StatSyst, ShapeSyst };
+enum class MakeModelMode {
+   OverallSyst,
+   HistoSyst,
+   StatSyst,
+   ShapeSyst
+};
 
 using HFTestParam = std::tuple<MakeModelMode, bool, RooFit::EvalBackend>;
 
@@ -443,7 +442,6 @@ TEST_P(HFFixtureEval, Evaluation)
    const double systEps = 1e-6;
 
    const MakeModelMode makeModelMode = std::get<0>(GetParam());
-   const bool useBatchMode = std::get<2>(GetParam()) != RooFit::EvalBackend::Legacy();
 
    RooHelpers::HijackMessageStream evalMessages(RooFit::INFO, RooFit::FastEvaluations);
 
@@ -459,8 +457,8 @@ TEST_P(HFFixtureEval, Evaluation)
    ASSERT_NE(mc, nullptr);
 
    // Test evaluating the model:
-   std::vector<double> normResults = getValues(*channelPdf, *obs, true, useBatchMode);
-   std::vector<double> unnormResults = getValues(*channelPdf, *obs, false, useBatchMode);
+   std::vector<double> normResults = getValues(*channelPdf, *obs, true);
+   std::vector<double> unnormResults = getValues(*channelPdf, *obs, false);
 
    for (int i = 0; i < obs->numBins(); ++i) {
       EXPECT_NEAR(unnormResults[i], _tgtNom[i] / obs->getBinWidth(i), defaultEps);
@@ -476,8 +474,8 @@ TEST_P(HFFixtureEval, Evaluation)
 
       // Test syst up:
       var->setVal(1.);
-      std::vector<double> normResultsSyst = getValues(*channelPdf, *obs, true, useBatchMode);
-      std::vector<double> unnormResultsSyst = getValues(*channelPdf, *obs, false, useBatchMode);
+      std::vector<double> normResultsSyst = getValues(*channelPdf, *obs, true);
+      std::vector<double> unnormResultsSyst = getValues(*channelPdf, *obs, false);
       for (int i = 0; i < obs->numBins(); ++i) {
          EXPECT_NEAR(unnormResultsSyst[i], _tgtSysUp[i] / obs->getBinWidth(i), systEps);
          EXPECT_NEAR(normResultsSyst[i], _tgtSysUp[i] / obs->getBinWidth(i) / (_tgtSysUp[0] + _tgtSysUp[1]), systEps);
@@ -485,8 +483,8 @@ TEST_P(HFFixtureEval, Evaluation)
 
       // Test syst down:
       var->setVal(-1.);
-      normResultsSyst = getValues(*channelPdf, *obs, true, useBatchMode);
-      unnormResultsSyst = getValues(*channelPdf, *obs, false, useBatchMode);
+      normResultsSyst = getValues(*channelPdf, *obs, true);
+      unnormResultsSyst = getValues(*channelPdf, *obs, false);
       for (int i = 0; i < obs->numBins(); ++i) {
          EXPECT_NEAR(unnormResultsSyst[i], _tgtSysDo[i] / obs->getBinWidth(i), systEps);
          EXPECT_NEAR(normResultsSyst[i], _tgtSysDo[i] / obs->getBinWidth(i) / (_tgtSysDo[0] + _tgtSysDo[1]), systEps);
@@ -494,83 +492,6 @@ TEST_P(HFFixtureEval, Evaluation)
    }
 
    EXPECT_TRUE(evalMessages.str().empty()) << "RooFit issued " << evalMessages.str().substr(0, 1000) << " [...]";
-}
-
-void setInitialFitParameters(RooWorkspace &ws, MakeModelMode makeModelMode)
-{
-   if (makeModelMode == MakeModelMode::OverallSyst) {
-      // The final parameters of alpha_syst2 and alpha_syst4 are very close to the
-      // pre-fit value zero. For the fit to converge reliably, the pre-fit values
-      // are set away from the minimum.
-      ws.var("alpha_syst2")->setVal(1.0);
-      ws.var("alpha_syst4")->setVal(-1.0);
-   }
-   if (makeModelMode == MakeModelMode::ShapeSyst) {
-      ws.var("gamma_background1Shape_bin_0")->setVal(0.7);
-      ws.var("gamma_background2Shape_bin_1")->setVal(1.3);
-   }
-}
-
-TEST_P(HFFixture, HS3ClosureLoop)
-{
-   const MakeModelMode makeModelMode = std::get<0>(GetParam());
-
-   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
-
-   auto *mc = dynamic_cast<RooStats::ModelConfig *>(ws->obj("ModelConfig"));
-   EXPECT_TRUE(mc != nullptr);
-
-   RooAbsPdf *pdf = mc->GetPdf();
-   EXPECT_TRUE(pdf != nullptr);
-
-   std::string const &js = RooJSONFactoryWSTool{*ws}.exportJSONtoString();
-   if (writeJsonFiles) {
-      RooJSONFactoryWSTool{*ws}.exportJSON(_name + "_1.json");
-   }
-
-   RooWorkspace wsFromJson("new");
-   RooJSONFactoryWSTool newtool{wsFromJson};
-   newtool.importJSONfromString(js);
-
-   std::string const &js3 = RooJSONFactoryWSTool{wsFromJson}.exportJSONtoString();
-
-   if (writeJsonFiles) {
-      RooJSONFactoryWSTool{wsFromJson}.exportJSON(_name + "_2.json");
-   }
-
-   // Chack that JSON > WS > JSON doesn't change the JSON
-   EXPECT_EQ(js, js3) << "The JSON -> WS -> JSON roundtrip did not result in the original JSON!";
-
-   auto *newmc = dynamic_cast<RooStats::ModelConfig *>(wsFromJson.obj("ModelConfig"));
-   EXPECT_TRUE(newmc != nullptr);
-
-   RooAbsPdf *newpdf = newmc->GetPdf();
-   EXPECT_TRUE(newpdf != nullptr);
-
-   RooAbsData *data = ws->data("obsData");
-   EXPECT_TRUE(data != nullptr);
-
-   RooAbsData *newdata = wsFromJson.data("obsData");
-   EXPECT_TRUE(newdata != nullptr);
-
-   RooArgSet const &globs = *mc->GetGlobalObservables();
-   RooArgSet const &globsFromJson = *newmc->GetGlobalObservables();
-
-   setInitialFitParameters(*ws, makeModelMode);
-   setInitialFitParameters(wsFromJson, makeModelMode);
-
-   using namespace RooFit;
-   using Res = std::unique_ptr<RooFitResult>;
-
-   Res result{pdf->fitTo(*data, Strategy(1), Minos(*mc->GetParametersOfInterest()), GlobalObservables(globs),
-                         PrintLevel(-1), Save())};
-
-   Res resultFromJson{newpdf->fitTo(*newdata, Strategy(1), Minos(*newmc->GetParametersOfInterest()),
-                                    GlobalObservables(globsFromJson), PrintLevel(-1), Save())};
-
-   // Do also the reverse comparison to check that the set of constant parameters matches
-   EXPECT_TRUE(result->isIdentical(*resultFromJson));
-   EXPECT_TRUE(resultFromJson->isIdentical(*result));
 }
 
 /// Fit the model to data, and check parameters.
@@ -594,82 +515,80 @@ TEST_P(HFFixtureFit, Fit)
    auto mc = dynamic_cast<RooStats::ModelConfig *>(ws->obj("ModelConfig"));
    ASSERT_NE(mc, nullptr);
 
-   // This tests both correct pre-caching of constant terms and (if false) that all doEval() are correct.
-   for (bool constTermOptimization : {true, false}) {
+   std::unique_ptr<RooArgSet> pars(simPdf->getParameters(*data));
+   // Kick parameters:
+   for (auto par : *pars) {
+      auto real = dynamic_cast<RooAbsRealLValue *>(par);
+      if (real && !real->isConstant())
+         real->setVal(real->getVal() * 0.95);
+   }
+   if (makeModelMode == MakeModelMode::StatSyst) {
+      auto poi = dynamic_cast<RooRealVar *>(pars->find("SigXsecOverSM"));
+      ASSERT_NE(poi, nullptr);
+      poi->setVal(2.);
+      poi->setConstant();
+   }
 
-      // constTermOptimization makes only sense in the legacy backend
-      if (constTermOptimization && evalBackend != RooFit::EvalBackend::Legacy()) {
-         continue;
+   using namespace RooFit;
+   std::unique_ptr<RooAbsReal> nll{
+      simPdf->createNLL(*data, evalBackend, GlobalObservables(*mc->GetGlobalObservables()))};
+   RooMinimizer::Config cfg;
+   if (evalBackend == RooFit::EvalBackend::Codegen()) {
+      // Make sure we use both analytical gradient and Hessian
+      static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nll).generateGradient();
+      static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nll).generateHessian();
+      cfg.useGradient = true;
+      cfg.useHessian = true;
+   }
+   RooMinimizer minim{*nll, cfg};
+   minim.setPrintLevel(verbose ? 1 : -1);
+   minim.minimize("Minuit2", "Migrad");
+   minim.hesse();
+   std::unique_ptr<RooFitResult> fitResult{minim.save()};
+   ASSERT_NE(fitResult, nullptr);
+   if (verbose)
+      fitResult->Print("v");
+   EXPECT_EQ(fitResult->status(), 0);
+
+   auto checkParam = [&](const std::string &param, double target, double absPrecision = 1.e-2) {
+      auto par = dynamic_cast<RooRealVar *>(fitResult->floatParsFinal().find(param.c_str()));
+      if (!par) {
+         // Parameter was constant in this fit
+         par = dynamic_cast<RooRealVar *>(fitResult->constPars().find(param.c_str()));
+         ASSERT_NE(par, nullptr) << param;
+         EXPECT_DOUBLE_EQ(par->getVal(), target) << "Constant parameter " << param << " is off target.";
+      } else {
+         EXPECT_NEAR(par->getVal(), target, par->getError())
+            << "Parameter " << param << " close to target " << target << " within uncertainty";
+         EXPECT_NEAR(par->getVal(), target, absPrecision) << "Parameter " << param << " close to target " << target;
       }
-      SCOPED_TRACE(constTermOptimization ? "const term optimisation" : "No const term optimisation");
+   };
 
-      // Stop if one of the previous runs had a failure to keep the terminal clean.
-      if (HasFailure())
-         break;
-
-      std::unique_ptr<RooArgSet> pars(simPdf->getParameters(*data));
-      // Kick parameters:
-      for (auto par : *pars) {
-         auto real = dynamic_cast<RooAbsRealLValue *>(par);
-         if (real && !real->isConstant())
-            real->setVal(real->getVal() * 0.95);
-      }
-      if (makeModelMode == MakeModelMode::StatSyst) {
-         auto poi = dynamic_cast<RooRealVar *>(pars->find("SigXsecOverSM"));
-         ASSERT_NE(poi, nullptr);
-         poi->setVal(2.);
-         poi->setConstant();
-      }
-
-      using namespace RooFit;
-      std::unique_ptr<RooFitResult> fitResult{simPdf->fitTo(*data, evalBackend, Optimize(constTermOptimization),
-                                                            GlobalObservables(*mc->GetGlobalObservables()), Save(),
-                                                            PrintLevel(verbose ? 1 : -1))};
-      ASSERT_NE(fitResult, nullptr);
-      if (verbose)
-         fitResult->Print("v");
-      EXPECT_EQ(fitResult->status(), 0);
-
-      auto checkParam = [&](const std::string &param, double target, double absPrecision = 1.e-2) {
-         auto par = dynamic_cast<RooRealVar *>(fitResult->floatParsFinal().find(param.c_str()));
-         if (!par) {
-            // Parameter was constant in this fit
-            par = dynamic_cast<RooRealVar *>(fitResult->constPars().find(param.c_str()));
-            ASSERT_NE(par, nullptr) << param;
-            EXPECT_DOUBLE_EQ(par->getVal(), target) << "Constant parameter " << param << " is off target.";
-         } else {
-            EXPECT_NEAR(par->getVal(), target, par->getError())
-               << "Parameter " << param << " close to target " << target << " within uncertainty";
-            EXPECT_NEAR(par->getVal(), target, absPrecision) << "Parameter " << param << " close to target " << target;
-         }
-      };
-
-      if (makeModelMode == MakeModelMode::OverallSyst) {
-         // Model is set up such that background scale factors should be close to 1, and signal == 2
-         checkParam("SigXsecOverSM", 2.);
-         checkParam("alpha_syst2", 0.);
-         checkParam("alpha_syst3", 0.);
-         checkParam("alpha_syst4", 0.);
-         checkParam("gamma_stat_channel1_bin_0", 1.);
-         checkParam("gamma_stat_channel1_bin_1", 1.);
-      } else if (makeModelMode == MakeModelMode::HistoSyst) {
-         // Model is set up with a -1 sigma pull on the signal shape parameter.
-         checkParam("SigXsecOverSM", 2., 1.1E-1); // Higher tolerance: Expect a pull due to shape syst.
-         checkParam("gamma_stat_channel1_bin_0", 1.);
-         checkParam("gamma_stat_channel1_bin_1", 1.);
-         checkParam("alpha_SignalShape", -0.9, 5.E-2); // Pull slightly lower than 1 because of constraint term
-      } else if (makeModelMode == MakeModelMode::StatSyst) {
-         // Model is set up with a -1 sigma pull on the signal shape parameter.
-         checkParam("SigXsecOverSM", 2., 1.1E-1);       // Higher tolerance: Expect a pull due to shape syst.
-         checkParam("gamma_stat_channel1_bin_0", 1.09); // This should be pulled
-         checkParam("gamma_stat_channel1_bin_1", 1.);
-      } else if (makeModelMode == MakeModelMode::ShapeSyst) {
-         // This should be pulled down
-         checkParam("gamma_background1Shape_bin_0", 0.8866, 0.03);
-         // This should be pulled up, but not so much because the free signal
-         // strength will fit the excess in this bin.
-         checkParam("gamma_background2Shape_bin_1", 1.0250, 0.03);
-      }
+   if (makeModelMode == MakeModelMode::OverallSyst) {
+      // Model is set up such that background scale factors should be close to 1, and signal == 2
+      checkParam("SigXsecOverSM", 2.);
+      checkParam("alpha_syst2", 0.);
+      checkParam("alpha_syst3", 0.);
+      checkParam("alpha_syst4", 0.);
+      checkParam("gamma_stat_channel1_bin_0", 1.);
+      checkParam("gamma_stat_channel1_bin_1", 1.);
+   } else if (makeModelMode == MakeModelMode::HistoSyst) {
+      // Model is set up with a -1 sigma pull on the signal shape parameter.
+      checkParam("SigXsecOverSM", 2., 1.1E-1); // Higher tolerance: Expect a pull due to shape syst.
+      checkParam("gamma_stat_channel1_bin_0", 1.);
+      checkParam("gamma_stat_channel1_bin_1", 1.);
+      checkParam("alpha_SignalShape", -0.9, 5.E-2); // Pull slightly lower than 1 because of constraint term
+   } else if (makeModelMode == MakeModelMode::StatSyst) {
+      // Model is set up with a -1 sigma pull on the signal shape parameter.
+      checkParam("SigXsecOverSM", 2., 1.1E-1);       // Higher tolerance: Expect a pull due to shape syst.
+      checkParam("gamma_stat_channel1_bin_0", 1.09); // This should be pulled
+      checkParam("gamma_stat_channel1_bin_1", 1.);
+   } else if (makeModelMode == MakeModelMode::ShapeSyst) {
+      // This should be pulled down
+      checkParam("gamma_background1Shape_bin_0", 0.8866, 0.03);
+      // This should be pulled up, but not so much because the free signal
+      // strength will fit the excess in this bin.
+      checkParam("gamma_background2Shape_bin_1", 1.0250, 0.03);
    }
 
    if (false) {
@@ -696,7 +615,7 @@ INSTANTIATE_TEST_SUITE_P(
    HistFactory, HFFixture,
    testing::Combine(testing::Values(MakeModelMode::OverallSyst, MakeModelMode::HistoSyst, MakeModelMode::StatSyst,
                                     MakeModelMode::ShapeSyst),
-                    testing::Values(false, true),                    // non-uniform bins or not
+                    testing::Values(false, true),                 // non-uniform bins or not
                     testing::Values(RooFit::EvalBackend::Cpu())), // dummy because no NLL is created
    [](testing::TestParamInfo<HFFixture::ParamType> const &paramInfo) { return getName(paramInfo.param, true); });
 
@@ -713,3 +632,180 @@ INSTANTIATE_TEST_SUITE_P(HistFactory, HFFixtureFit,
                                           testing::Values(false, true), // non-uniform bins or not
                                           testing::Values(ROOFIT_EVAL_BACKENDS_WITH_CODEGEN)),
                          getNameFromInfo);
+
+// Issue #20697: Sample::AddShapeFactor() now allows to set the initial value
+// and the range of the ShapeFactor gammas (just like AddNormFactor() does for
+// the NormFactors). This is important e.g. for ABCD estimates, where the
+// hard-coded default range can cause convergence problems.
+//
+// These settings need to survive being persisted, so this test checks that the
+// value and range make it through:
+//   1. a ROOT file round trip (Measurement::writeToFile),
+//   2. an XML file round trip (Measurement::PrintXML / ConfigParser), and
+//   3. into the actual gamma parameters of the generated workspace.
+TEST(HistFactory, ShapeFactorValueAndRange)
+{
+   using namespace RooStats::HistFactory;
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   // Deliberately use non-default values and a range that differs from the
+   // hard-coded default of [0, 1000].
+   const double sfVal = 2.0;
+   const double sfLow = 0.1;
+   const double sfHigh = 12.0;
+
+   const std::string inputFileName = "TestShapeFactorRange_input.root";
+   {
+      TFile f(inputFileName.c_str(), "RECREATE");
+      auto *data = new TH1D("data", "data", 2, 1, 2);
+      auto *signal = new TH1D("signal", "signal", 2, 1, 2);
+      auto *bkg = new TH1D("background", "background", 2, 1, 2);
+      data->SetBinContent(1, 220);
+      data->SetBinContent(2, 230);
+      signal->SetBinContent(1, 10);
+      signal->SetBinContent(2, 20);
+      bkg->SetBinContent(1, 200);
+      bkg->SetBinContent(2, 200);
+      for (auto *h : {data, signal, bkg})
+         f.WriteTObject(h);
+   }
+
+   auto makeMeasurement = [&]() {
+      Measurement meas("meas", "meas");
+      meas.SetOutputFilePrefix("TestShapeFactorRange");
+      meas.SetPOI("SigXsecOverSM");
+      meas.AddConstantParam("Lumi");
+      meas.SetLumi(1.0);
+      meas.SetLumiRelErr(0.10);
+
+      Channel chan("channel1");
+      chan.SetData("data", inputFileName);
+
+      Sample sig("signal", "signal", inputFileName);
+      sig.AddNormFactor("SigXsecOverSM", 1, 0, 3);
+      chan.AddSample(sig);
+
+      // The new overload under test: ShapeFactor with custom value and range.
+      Sample bkg("background", "background", inputFileName);
+      bkg.AddShapeFactor("bkgShape", sfVal, sfLow, sfHigh);
+      chan.AddSample(bkg);
+
+      meas.AddChannel(chan);
+      meas.CollectHistograms();
+      return meas;
+   };
+
+   // Fetch the (single) ShapeFactor stored in a measurement.
+   auto getShapeFactor = [](Measurement &meas) -> ShapeFactor & {
+      Channel &chan = meas.GetChannel("channel1");
+      for (Sample &sample : chan.GetSamples()) {
+         if (!sample.GetShapeFactorList().empty())
+            return sample.GetShapeFactorList().front();
+      }
+      throw std::runtime_error("ShapeFactor not found in measurement");
+   };
+
+   auto checkShapeFactor = [&](Measurement &meas, const char *context) {
+      ShapeFactor &sf = getShapeFactor(meas);
+      EXPECT_DOUBLE_EQ(sf.GetVal(), sfVal) << context;
+      EXPECT_DOUBLE_EQ(sf.GetLow(), sfLow) << context;
+      EXPECT_DOUBLE_EQ(sf.GetHigh(), sfHigh) << context;
+   };
+
+   // 0. Sanity check on the in-memory measurement.
+   {
+      Measurement meas = makeMeasurement();
+      checkShapeFactor(meas, "in-memory measurement");
+   }
+
+   // 1. ROOT file round trip.
+   {
+      Measurement meas = makeMeasurement();
+      const std::string rootFileName = "TestShapeFactorRange_meas.root";
+      {
+         TFile outFile(rootFileName.c_str(), "RECREATE");
+         meas.writeToFile(&outFile);
+      }
+      TFile inFile(rootFileName.c_str(), "READ");
+      std::unique_ptr<Measurement> measFromFile{inFile.Get<Measurement>("meas")};
+      ASSERT_NE(measFromFile, nullptr);
+      checkShapeFactor(*measFromFile, "ROOT file round trip");
+   }
+
+   // 2. XML file round trip.
+   //    The ConfigParser is only built with the xml build option, so this part
+   //    of the test is skipped when ROOT is built without XML support.
+#ifdef HISTFACTORY_XML
+   {
+      Measurement meas = makeMeasurement();
+      const std::string xmlDir = "TestShapeFactorRangeXML";
+      meas.PrintXML(xmlDir);
+
+      // The generated XML files refer to the DTD by relative path, so it has to
+      // be available next to them for the validating parser to find it.
+      gSystem->CopyFile(TString::Format("%s/HistFactorySchema.dtd", TROOT::GetEtcDir().Data()),
+                        TString::Format("%s/HistFactorySchema.dtd", xmlDir.c_str()), true);
+
+      ConfigParser parser;
+      std::vector<Measurement> measFromXML = parser.GetMeasurementsFromXML(xmlDir + "/meas.xml");
+      ASSERT_EQ(measFromXML.size(), 1u);
+      checkShapeFactor(measFromXML.front(), "XML file round trip");
+   }
+#endif
+
+   // 3. End to end: the gamma parameters of the workspace pick up the requested
+   //    value and range.
+   {
+      Measurement meas = makeMeasurement();
+      std::unique_ptr<RooWorkspace> ws{MakeModelAndMeasurementFast(meas)};
+      ASSERT_NE(ws, nullptr);
+      for (const char *name : {"gamma_bkgShape_bin_0", "gamma_bkgShape_bin_1"}) {
+         auto *gamma = ws->var(name);
+         ASSERT_NE(gamma, nullptr) << name;
+         EXPECT_DOUBLE_EQ(gamma->getVal(), sfVal) << name;
+         EXPECT_DOUBLE_EQ(gamma->getMin(), sfLow) << name;
+         EXPECT_DOUBLE_EQ(gamma->getMax(), sfHigh) << name;
+      }
+   }
+}
+
+// Issue #24304: the global observable of Measurement::AddGammaSyst() is tau = 1/relErr^2, which its range clamped to
+// 10 for relative uncertainties below 1/sqrt(10).
+TEST(HistFactory, GammaSystConstraint)
+{
+   using namespace RooStats::HistFactory;
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   auto hist = [](const char *name) {
+      auto *h = new TH1D(name, name, 1, 0, 1); // owned by the channel and sample
+      h->SetDirectory(nullptr);
+      h->SetBinContent(1, 100.);
+      return h;
+   };
+   Measurement meas("meas", "meas");
+   meas.SetOutputFilePrefix("TestGammaSyst");
+   meas.SetPOI("mu");
+   meas.AddConstantParam("Lumi");
+   meas.SetLumi(1.0);
+   meas.AddGammaSyst("syst", 0.1);
+   Channel chan("channel1");
+   chan.SetData(hist("data"));
+   Sample signal("signal");
+   signal.SetHisto(hist("signal"));
+   signal.AddNormFactor("mu", 1, 0, 3);
+   signal.AddOverallSys("syst", 0.9, 1.1);
+   chan.AddSample(signal);
+   meas.AddChannel(chan);
+   std::unique_ptr<RooWorkspace> ws{MakeModelAndMeasurementFast(meas)};
+
+   const double tau = 100.;
+   EXPECT_DOUBLE_EQ(ws->var("nom_beta_syst")->getVal(), tau);
+   // A Gamma distribution of beta with shape tau + 1 and scale 1 / tau.
+   ws->var("beta_syst")->setVal(1.05);
+   EXPECT_DOUBLE_EQ(ws->pdf("beta_systConstraint")->getVal(), TMath::GammaDist(1.05, tau + 1., 0., 1. / tau));
+   // Toys of the global observable need a finite range that covers tau * beta.
+   RooRealVar &nom = *ws->var("nom_beta_syst");
+   std::unique_ptr<RooDataSet> toys{ws->pdf("beta_systConstraint")->generate(nom, 1000)};
+   ASSERT_TRUE(toys);
+   EXPECT_NEAR(toys->mean(nom), tau * 1.05, 1.);
+}

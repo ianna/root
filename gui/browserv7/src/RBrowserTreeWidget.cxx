@@ -1,6 +1,5 @@
 // Author: Sergey Linev <S.Linev@gsi.de>
 // Date: 2022-10-07
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2022, Rene Brun and Fons Rademakers.               *
@@ -41,7 +40,7 @@ public:
       });
    }
 
-   virtual ~RBrowserTreeWidget() = default;
+   ~RBrowserTreeWidget() override = default;
 
    std::string GetKind() const override { return "tree"s; }
    std::string GetTitle() override { return fTitle; }
@@ -113,5 +112,5 @@ protected:
    }
 public:
    RBrowserTreeProvider() : RBrowserWidgetProvider("tree") {}
-   ~RBrowserTreeProvider() = default;
+   ~RBrowserTreeProvider() override = default;
 } sRBrowserTreeProvider;

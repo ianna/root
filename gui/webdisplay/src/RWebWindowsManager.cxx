@@ -1,6 +1,5 @@
 // Author: Sergey Linev <s.linev@gsi.de>
 // Date: 2017-10-16
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2019, Rene Brun and Fons Rademakers.               *
@@ -129,13 +128,18 @@ void RWebWindowsManager::AssignMainThrd()
 void RWebWindowsManager::SetLoopbackMode(bool on)
 {
    gWebWinLoopbackMode = on;
+   bool print_warning = RWebWindowWSHandler::GetBoolEnv("WebGui.Warning", 1) == 1;
    if (!on) {
-      printf("\nWARNING!\n");
-      printf("Disabling loopback mode may leads to security problem.\n");
-      printf("See https://root.cern/about/security/ for more information.\n\n");
+      if (print_warning) {
+         printf("\nWARNING!\n");
+         printf("Disabling loopback mode may leads to security problem.\n");
+         printf("See https://root.cern/about/security/ for more information.\n\n");
+      }
       if (!gWebWinUseSessionKey) {
-         printf("Enforce session key to safely work on public network.\n");
-         printf("One may call RWebWindowsManager::SetUseSessionKey(false); to disable it.\n");
+         if (print_warning) {
+            printf("Enforce session key to safely work on public network.\n");
+            printf("One may call RWebWindowsManager::SetUseSessionKey(false); to disable it.\n");
+         }
          gWebWinUseSessionKey = true;
       }
    }
@@ -343,28 +347,27 @@ bool RWebWindowsManager::InformListener(const std::string &msg)
 
 //////////////////////////////////////////////////////////////////////////////////////////
 /// Creates http server, if required - with real http engine (civetweb)
-/// One could configure concrete HTTP port, which should be used for the server,
-/// provide following entry in rootrc file:
 ///
-///      WebGui.HttpPort: 8088
+/// Server for the webgui applications by default allow communication only via
+/// `localhost` address (so-called loopback mode). Disable it calling \ref SetLoopbackMode
+/// method only if really necessary - it may open unauthorized access to your application
+/// from external nodes! When normal server is started, one can specify hostname in `rootrc`
+/// file which should be used for binding of server socket:
 ///
-/// or specify range of http ports, which can be used:
+///      WebGui.HttpBind: hostname | ipaddress
+///
+/// By default port number is not fixed (0) and range of http ports is used to locate
+/// first available port:
 ///
 ///      WebGui.HttpPortMin: 8800
 ///      WebGui.HttpPortMax: 9800
 ///
-/// By default range [8800..9800] is used
+/// To configure exact HTTP port, which should be used for the server,
+/// provide following entry in `rootrc` file:
 ///
-/// One also can bind HTTP server socket to loopback address,
-/// In that case only connection from localhost will be available:
+///      WebGui.HttpPort: 8088
 ///
-///      WebGui.HttpLoopback: yes
-///
-/// Or one could specify hostname which should be used for binding of server socket
-///
-///      WebGui.HttpBind: hostname | ipaddress
-///
-/// To use secured protocol, following parameter should be specified
+/// To use secured protocol, following parameters should be specified:
 ///
 ///      WebGui.UseHttps: yes
 ///      WebGui.ServerCert: sertificate_filename.pem
@@ -374,7 +377,7 @@ bool RWebWindowsManager::InformListener(const std::string &msg)
 ///      WebGui.UnixSocket: /path/to/unix/socket
 ///      WebGui.UnixSocketMode: 0700
 ///
-/// Typically one used unix sockets together with server mode like `root --web=server:/tmp/root.socket` and
+/// Typically one uses unix sockets together with server mode like `root --web=server:/tmp/root.socket` and
 /// then redirect it via ssh tunnel (e.g. using `rootssh`) to client node
 ///
 /// All incoming requests processed in THttpServer in timer handler with 10 ms timeout.
@@ -436,8 +439,6 @@ bool RWebWindowsManager::InformListener(const std::string &msg)
 /// with AddServerLocation() method or directly via:
 ///
 ///      WebGui.ServerLocations: location1:/file/path/to/location1;location2:/file/path/to/location2
-
-
 
 bool RWebWindowsManager::CreateServer(bool with_http)
 {
@@ -507,6 +508,7 @@ bool RWebWindowsManager::CreateServer(bool with_http)
    int fcgi_thrds = gEnv->GetValue("WebGui.FastCgiThreads", 10);
    const char *fcgi_serv = gEnv->GetValue("WebGui.FastCgiServer", "");
    fLaunchTmout = gEnv->GetValue("WebGui.LaunchTmout", 30.);
+   fReconnectTmout = gEnv->GetValue("WebGui.ReconnectTmout", 15.);
    bool assign_loopback = gWebWinLoopbackMode;
    const char *http_bind = gEnv->GetValue("WebGui.HttpBind", "");
    bool use_secure = RWebWindowWSHandler::GetBoolEnv("WebGui.UseHttps", 0) == 1;
@@ -660,6 +662,10 @@ std::shared_ptr<RWebWindow> RWebWindowsManager::CreateWindow()
       win->RecordData(fname, prefix);
    }
 
+   int queuelen = gEnv->GetValue("WebGui.QueueLength", 10);
+   if (queuelen > 0)
+      win->SetMaxQueueLength(queuelen);
+
    if (fExternalProcessEvents) {
       // special mode when window communication performed in THttpServer::ProcessRequests
       // used only with python which create special thread - but is has to be ignored!!!
@@ -756,13 +762,14 @@ std::string RWebWindowsManager::GetUrl(RWebWindow &win, bool remote, std::string
 /// As display args one can use string like "firefox" or "chrome" - these are two main supported web browsers.
 /// See RWebDisplayArgs::SetBrowserKind() for all available options. Default value for the browser can be configured
 /// when starting root with --web argument like: "root --web=chrome". When root started in web server mode "root --web=server",
-/// no any web browser will be started - just URL will be printout, which can be entered in any running web browser
+/// no web browser will be started - just the URL will be printed, which can be opened in any running web browser.
+/// Also configurable via ROOT_WEBDISPLAY environment variable taking the same options.
 ///
 /// If allowed, same window can be displayed several times (like for RCanvas or TCanvas)
 ///
 /// Following parameters can be configured in rootrc file:
 ///
-///      WebGui.Display: kind of display like chrome or firefox or browser, can be overwritten by --web=value command line argument
+///      WebGui.Display: kind of display, identical to --web option and ROOT_WEBDISPLAY environment variable documented above
 ///      WebGui.OnetimeKey: if configured requires unique key every time window is connected (default yes)
 ///      WebGui.SingleConnMode: if configured the only connection and the only user of any widget is possible (default yes)
 ///      WebGui.Chrome: full path to Google Chrome executable
@@ -776,19 +783,31 @@ std::string RWebWindowsManager::GetUrl(RWebWindow &win, bool remote, std::string
 ///      WebGui.FirefoxProfilePath: file path to Firefox profile
 ///      WebGui.FirefoxRandomProfile: usage of random Firefox profile "no" - disabled, "yes" - enabled (default)
 ///      WebGui.LaunchTmout: time required to start process in seconds (default 30 s)
-///      WebGui.CefTimer: periodic time to run CEF event loop (default 10 ms)
+///      WebGui.ReconnectTmout: time to reconnect for already existing connection, if negative - no reconnecting possible (default 15 s)
+///      WebGui.BatchTimeout: time required to produce images in headless (batch) mode (default 30 s)
+///      WebGui.Qt6Timer: periodic timer to run Qt6 event loop, used with 'qt6' web display (default 10 ms)
+///      WebGui.CefTimer: periodic timer to run CEF event loop, used with 'cef' web display (default 10 ms)
 ///      WebGui.CefUseViews: "yes" - enable / "no" - disable usage of CEF views frameworks (default is platform/version dependent)
+///      WebGui.CefLogSeveriry: "disable", "fatal", "error", "warning", "info", "verbose" (default is "fatal")
+///      WebGui.CefHeadlessTimeout: timeout to wait produce result of headless output (default is 30 s)
 ///      WebGui.OperationTmout: time required to perform WebWindow operation like execute command or update drawings
 ///      WebGui.RecordData: if specified enables data recording for each web window; "yes" or "no" (default)
 ///      WebGui.JsonComp: compression factor for JSON conversion, if not specified - each widget uses own default values
 ///      WebGui.ForceHttp: "no" (default), "yes" - always create real http server to run web window
 ///      WebGui.Console: -1 - output only console.error(), 0 - add console.warn(), 1  - add console.log() output
+///      WebGui.Debug: "no" (default), "yes" - enable more debug output on JSROOT side
 ///      WebGui.ConnCredits: 10 - number of packets which can be send by server or client without acknowledge from receiving side
-///      WebGui.openui5src: alternative location for openui5 like https://openui5.hana.ondemand.com/1.128.0/
+///      WebGui.QueueLength: 10 - maximal number of entires in window send queue
+///      WebGui.openui5src: alternative location for openui5 like https://sdk.openui5.org/1.152.0/
 ///      WebGui.openui5libs: list of pre-loaded ui5 libs like sap.m, sap.ui.layout, sap.ui.unified
-///      WebGui.openui5theme: openui5 theme like sap_belize (default) or sap_fiori_3
+///      WebGui.openui5theme: openui5 theme like sap_fiori_3 (default) or sap_horizon
+///      WebGui.DarkMode: "no" (default), "yes" - switch to JSROOT dark mode and will use sap_fiori_3_dark theme
 ///
 /// THttpServer-related parameters documented in \ref CreateServer method
+///
+/// In case of using web browsers based on snap sandboxing, if you see a runtime error about unauthorized access to the system
+/// `/tmp/` folder, try callign `export TMPDIR=/home/user/` (adapt path to a real folder) before running ROOT. This workaround should
+/// no longer be needed for recognized snap-installed firefox or chrome browsers if ROOT version >= 6.38
 
 unsigned RWebWindowsManager::ShowWindow(RWebWindow &win, const RWebDisplayArgs &user_args)
 {
@@ -881,7 +900,7 @@ unsigned RWebWindowsManager::ShowWindow(RWebWindow &win, const RWebDisplayArgs &
                "Means web browser will be displayed on remote X11 server which is usually very inefficient\n"
                "One can start ROOT session in server mode like \"root -b --web=server:8877\" and forward http port to display node\n"
                "Or one can use rootssh script to configure port forwarding and display web widgets automatically\n"
-               "Find more info on https://root.cern/for_developers/root7/#rbrowser\n"
+               "Find more info on https://root.cern/doc/master/classROOT_1_1RBrowser.html\n"
                "This message can be disabled by setting \"" << varname << ": no\" in .rootrc file\n";
          }
       }

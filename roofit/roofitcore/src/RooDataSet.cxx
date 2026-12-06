@@ -67,7 +67,7 @@ For the inverse conversion, see `RooAbsData::convertToVectorStore()`.
 
 
 ### Creating a dataset using RDataFrame
-\see RooAbsDataHelper, rf408_RDataFrameToRooFit.C
+See RooAbsDataHelper, rf408_RDataFrameToRooFit.C
 
 ### Uniquely identifying RooDataSet objects
 
@@ -86,7 +86,7 @@ the new `RooAbsData::uniqueId()`.
 #include "RooAbsReal.h"
 #include "Roo1DTable.h"
 #include "RooCategory.h"
-#include "RooFormula.h"
+#include "RooFormulaUtils.h"
 #include "RooFormulaVar.h"
 #include "RooArgList.h"
 #include "RooRealVar.h"
@@ -98,7 +98,6 @@ the new `RooAbsData::uniqueId()`.
 #include "RooVectorDataStore.h"
 #include "RooCompositeDataStore.h"
 #include "RooSentinel.h"
-#include "RooTrace.h"
 #include "RooFitImplHelpers.h"
 
 #include "ROOT/StringUtils.hxx"
@@ -108,8 +107,8 @@ the new `RooAbsData::uniqueId()`.
 #include "TFile.h"
 #include "TBuffer.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <fstream>
@@ -125,7 +124,6 @@ void RooDataSet::cleanup() {}
 
 RooDataSet::RooDataSet()
 {
-  TRACE_CREATE;
 }
 
 namespace {
@@ -275,7 +273,6 @@ RooDataSet::RooDataSet(RooStringView name, RooStringView title, const RooArgSet&
              const RooCmdArg& arg4,const RooCmdArg& arg5,const RooCmdArg& arg6,const RooCmdArg& arg7,const RooCmdArg& arg8)  :
   RooAbsData(name,title,{})
 {
-  TRACE_CREATE;
 
   // Define configuration for this method
   RooCmdConfig pc("RooDataSet::ctor(" + std::string(GetName()) + ")");
@@ -374,8 +371,6 @@ RooDataSet::RooDataSet(RooStringView name, RooStringView title, const RooArgSet&
       }
     }
 
-    appendToDir(this,true) ;
-
     // Initialize RooDataSet with optional weight variable
     initialize(nullptr) ;
 
@@ -429,6 +424,17 @@ RooDataSet::RooDataSet(RooStringView name, RooStringView title, const RooArgSet&
     if (indexCat) {
       auto hiter = impSliceData.begin() ;
       for (const auto& token : ROOT::Split(impSliceNames, ",")) {
+
+        if (!indexCat->hasLabel(token)) {
+           std::stringstream errorMsgStream;
+           errorMsgStream << "RooDataSet::RooDataSet(\"" << GetName() << "\") "
+                          << "you are providing import data for the category state \"" << token
+                          << "\", but the index category \"" << indexCat->GetName() << "\" has no such state!";
+           const std::string errorMsg = errorMsgStream.str();
+           coutE(InputArguments) << errorMsg << std::endl;
+           throw std::invalid_argument(errorMsg);
+        }
+
         hmap[token] = static_cast<RooDataSet*>(*hiter);
         ++hiter;
       }
@@ -449,8 +455,6 @@ RooDataSet::RooDataSet(RooStringView name, RooStringView title, const RooArgSet&
         arg->attachToStore(*_dstore) ;
       }
     }
-
-    appendToDir(this,true) ;
 
     // Initialize RooDataSet with optional weight variable
     initialize(wgtVarName);
@@ -518,91 +522,13 @@ RooDataSet::RooDataSet(RooStringView name, RooStringView title, const RooArgSet&
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Constructor of a data set from (part of) an existing data
-/// set. The dimensions of the data set are defined by the 'vars'
-/// RooArgSet, which can be identical to 'dset' dimensions, or a
-/// subset thereof. The 'cuts' string is an optional RooFormula
-/// expression and can be used to select the subset of the data
-/// points in 'dset' to be copied. The cut expression can refer to
-/// any variable in the source dataset. For cuts involving variables
-/// other than those contained in the source data set, such as
-/// intermediate formula objects, use the equivalent constructor
-/// accepting RooFormulaVar reference as cut specification.
-///
-/// For most uses the RooAbsData::reduce() wrapper function, which
-/// uses this constructor, is the most convenient way to create a
-/// subset of an existing data
-
-RooDataSet::RooDataSet(RooStringView name, RooStringView title, RooDataSet *dset,
-             const RooArgSet& vars, const char *cuts, const char* wgtVarName) :
-  RooAbsData(name,title,vars)
-{
-  // Initialize datastore
-  if(defaultStorageType == Tree) {
-    _dstore = std::make_unique<RooTreeDataStore>(name,title,_vars,*dset->_dstore,cuts,wgtVarName);
-  } else {
-    std::unique_ptr<RooFormulaVar> cutVar;
-    if (cuts && strlen(cuts) != 0) {
-      // Create a RooFormulaVar cut from given cut expression
-      cutVar = std::make_unique<RooFormulaVar>(cuts, cuts, _vars, /*checkVariables=*/false);
-    }
-    _dstore = std::make_unique<RooVectorDataStore>(name,title,
-            /*tds=*/*dset->_dstore,
-            /*vars=*/_vars,
-            /*cutVar=*/cutVar.get(),
-            /*cutRange=*/nullptr,
-            /*nStart=*/0,
-            /*nStop=*/dset->numEntries(),
-            /*wgtVarName=*/wgtVarName);
-  }
-
-  appendToDir(this,true) ;
-
-  if (wgtVarName) {
-    // Use the supplied weight column
-    initialize(wgtVarName) ;
-  } else {
-    if (dset->_wgtVar && vars.find(dset->_wgtVar->GetName())) {
-      // Use the weight column of the source data set
-      initialize(dset->_wgtVar->GetName()) ;
-    } else {
-      initialize(nullptr);
-    }
-  }
-  TRACE_CREATE;
-}
-
-
-////////////////////////////////////////////////////////////////////////////////
-/// Constructor of a data set from (part of) an existing data
-/// set. The dimensions of the data set are defined by the 'vars'
-/// RooArgSet, which can be identical to 'dset' dimensions, or a
-/// subset thereof. The 'cutVar' formula variable is used to select
-/// the subset of data points to be copied.  For subsets without
-/// selection on the data points, or involving cuts operating
-/// exclusively and directly on the data set dimensions, the
-/// equivalent constructor with a string based cut expression is
-/// recommended.
-///
-/// For most uses the RooAbsData::reduce() wrapper function, which
-/// uses this constructor, is the most convenient way to create a
-/// subset of an existing data
-
-RooDataSet::RooDataSet(RooStringView name, RooStringView title, RooDataSet *dset,
-             const RooArgSet& vars, const RooFormulaVar& cutVar, const char* wgtVarName)
-  : RooDataSet{name, title, dset, vars, cutVar.expression(), wgtVarName} {}
-
-////////////////////////////////////////////////////////////////////////////////
 /// Copy constructor
 
 RooDataSet::RooDataSet(RooDataSet const & other, const char* newname) :
   RooAbsData(other,newname), RooDirItem()
 {
-  appendToDir(this,true) ;
-  initialize(other._wgtVar?other._wgtVar->GetName():nullptr);
-  TRACE_CREATE;
+   initialize(other._wgtVar ? other._wgtVar->GetName() : nullptr);
 }
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Return an empty clone of this dataset. If vars is not null, only the variables in vars
@@ -694,7 +620,6 @@ std::unique_ptr<RooAbsData> RooDataSet::reduceEng(const RooArgSet &varSubset, co
    if (!cutRange || strchr(cutRange, ',') == nullptr) {
       auto &ds = static_cast<RooDataSet &>(*out);
       ds._dstore = _dstore->reduce(ds.GetName(), ds.GetTitle(), ds._vars, cutVar, cutRange, nStart, nStop);
-      ds._cachedVars.add(_dstore->cachedVars());
    } else {
       // Composite case: multiple ranges
       auto tokens = ROOT::Split(cutRange, ",");
@@ -707,7 +632,6 @@ std::unique_ptr<RooAbsData> RooDataSet::reduceEng(const RooArgSet &varSubset, co
          std::unique_ptr<RooAbsData> appendedData{createEmptyClone()};
          auto &ds = static_cast<RooDataSet &>(*appendedData);
          ds._dstore = _dstore->reduce(ds.GetName(), ds.GetTitle(), ds._vars, cutVar, token.c_str(), nStart, nStop);
-         ds._cachedVars.add(_dstore->cachedVars());
          static_cast<RooDataSet &>(*out).append(ds);
       }
    }
@@ -722,7 +646,6 @@ std::unique_ptr<RooAbsData> RooDataSet::reduceEng(const RooArgSet &varSubset, co
 RooDataSet::~RooDataSet()
 {
   removeFromDir(this) ;
-  TRACE_DESTROY;
 }
 
 
@@ -818,7 +741,7 @@ void RooDataSet::weightError(double& lo, double& hi, ErrorType etype) const
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// \copydoc RooAbsData::weightError(ErrorType)
+/// \copydoc RooAbsData::weightError(RooAbsData::ErrorType)
 /// \param etype error type
 double RooDataSet::weightError(ErrorType etype) const
 {
@@ -850,11 +773,11 @@ double RooDataSet::sumEntries() const
 
 double RooDataSet::sumEntries(const char* cutSpec, const char* cutRange) const
 {
-  // Setup RooFormulaVar for cutSpec if it is present
-  std::unique_ptr<RooFormula> select = nullptr ;
-  if (cutSpec && strlen(cutSpec) > 0) {
-    select = std::make_unique<RooFormula>("select",cutSpec,*get()) ;
-  }
+   // Setup a formula evaluator for cutSpec if it is present
+   std::unique_ptr<RooFormulaEvaluator> select = nullptr;
+   if (cutSpec && strlen(cutSpec) > 0) {
+      select = RooFormulaUtils::makeFormulaEvaluator("select", cutSpec, *get());
+   }
 
   // Shortcut for unweighted unselected datasets
   if (!select && !cutRange && !isWeighted()) {
@@ -865,7 +788,8 @@ double RooDataSet::sumEntries(const char* cutSpec, const char* cutRange) const
   ROOT::Math::KahanSum<double> sumw{0.0};
   for (int i = 0 ; i<numEntries() ; i++) {
     get(i) ;
-    if (select && select->eval()==0.) continue ;
+    if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0.)
+       continue;
     if (cutRange && !_vars.allInRange(cutRange)) continue ;
     sumw += weight();
   }
@@ -919,38 +843,38 @@ const RooArgSet* RooDataSet::get() const
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Add a data point, with its coordinates specified in the 'data' argset, to the data set.
-/// Any variables present in 'data' but not in the dataset will be silently ignored.
-/// \param[in] data Data point.
-/// \param[in] wgt Event weight. Defaults to 1. The current value of the weight variable is
+/// Add a data point, with its coordinates specified in the 'row' argset, to the data set.
+/// Any variables present in 'row' but not in the dataset will be silently ignored.
+/// \param[in] row Data point.
+/// \param[in] weight Event weight. Defaults to 1. The current value of the weight variable is
 /// ignored.
 /// \note To obtain weighted events, a variable must be designated `WeightVar` in the constructor.
-/// \param[in] wgtError Optional weight error.
+/// \param[in] weightError Optional weight error.
 /// \note This requires including the weight variable in the set of `StoreError` variables when constructing
 /// the dataset.
 
-void RooDataSet::add(const RooArgSet& data, double wgt, double wgtError)
+void RooDataSet::add(const RooArgSet &row, double weight, double weightError)
 {
   checkInit() ;
 
   const double oldW = _wgtVar ? _wgtVar->getVal() : 0.;
 
-  _varsNoWgt.assign(data);
+  _varsNoWgt.assign(row);
 
   if (_wgtVar) {
-    _wgtVar->setVal(wgt) ;
-    if (wgtError!=0.) {
-      _wgtVar->setError(wgtError) ;
+    _wgtVar->setVal(weight) ;
+    if (weightError!=0.) {
+      _wgtVar->setError(weightError) ;
     }
-  } else if ((wgt != 1. || wgtError != 0.) && _errorMsgCount < 5) {
+  } else if ((weight != 1. || weightError != 0.) && _errorMsgCount < 5) {
     ccoutE(DataHandling) << "An event weight/error was passed but no weight variable was defined"
         << " in the dataset '" << GetName() << "'. The weight will be ignored." << std::endl;
     ++_errorMsgCount;
   }
 
   if (_wgtVar && _doWeightErrorCheck
-      && wgtError != 0.
-      && std::abs(wgt*wgt - wgtError)/wgtError > 1.E-15 //Exception for standard wgt^2 errors, which need not be stored.
+      && weightError != 0.
+      && std::abs(weight*weight - weightError)/weightError > 1.E-15 //Exception for standard weight^2 errors, which need not be stored.
       && _errorMsgCount < 5 && !_wgtVar->getAttribute("StoreError")) {
     coutE(DataHandling) << "An event weight error was passed to the RooDataSet '" << GetName()
         << "', but the weight variable '" << _wgtVar->GetName()
@@ -971,9 +895,9 @@ void RooDataSet::add(const RooArgSet& data, double wgt, double wgtError)
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Add a data point, with its coordinates specified in the 'data' argset, to the data set.
-/// Any variables present in 'data' but not in the dataset will be silently ignored.
-/// \param[in] indata Data point.
+/// Add a data point, with its coordinates specified in the 'row' argset, to the data set.
+/// Any variables present in 'row' but not in the dataset will be silently ignored.
+/// \param[in] row Data point.
 /// \param[in] inweight Event weight. The current value of the weight variable is ignored.
 /// \note To obtain weighted events, a variable must be designated `WeightVar` in the constructor.
 /// \param[in] weightErrorLo Asymmetric weight error.
@@ -981,13 +905,13 @@ void RooDataSet::add(const RooArgSet& data, double wgt, double wgtError)
 /// \note This requires including the weight variable in the set of `StoreAsymError` variables when constructing
 /// the dataset.
 
-void RooDataSet::add(const RooArgSet& indata, double inweight, double weightErrorLo, double weightErrorHi)
+void RooDataSet::add(const RooArgSet &row, double inweight, double weightErrorLo, double weightErrorHi)
 {
   checkInit() ;
 
   const double oldW = _wgtVar ? _wgtVar->getVal() : 0.;
 
-  _varsNoWgt.assign(indata);
+  _varsNoWgt.assign(row);
   if (_wgtVar) {
     _wgtVar->setVal(inweight) ;
     _wgtVar->setAsymError(weightErrorLo,weightErrorHi) ;
@@ -1019,31 +943,31 @@ void RooDataSet::add(const RooArgSet& indata, double inweight, double weightErro
 
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Add a data point, with its coordinates specified in the 'data' argset, to the data set.
+/// Add a data point, with its coordinates specified in the 'row' argset, to the data set.
 /// \attention The order and type of the input variables are **assumed** to be the same as
 /// for the RooArgSet returned by RooDataSet::get(). Input values will just be written
 /// into the internal data columns by ordinal position.
-/// \param[in] data Data point.
-/// \param[in] wgt Event weight. Defaults to 1. The current value of the weight variable is
+/// \param[in] row Data point.
+/// \param[in] weight Event weight. Defaults to 1. The current value of the weight variable is
 /// ignored.
 /// \note To obtain weighted events, a variable must be designated `WeightVar` in the constructor.
-/// \param[in] wgtError Optional weight error.
+/// \param[in] weightError Optional weight error.
 /// \note This requires including the weight variable in the set of `StoreError` variables when constructing
 /// the dataset.
 
-void RooDataSet::addFast(const RooArgSet& data, double wgt, double wgtError)
+void RooDataSet::addFast(const RooArgSet& row, double weight, double weightError)
 {
   checkInit() ;
 
   const double oldW = _wgtVar ? _wgtVar->getVal() : 0.;
 
-  _varsNoWgt.assignFast(data,_dstore->dirtyProp());
+  _varsNoWgt.assignFast(row,_dstore->dirtyProp());
   if (_wgtVar) {
-    _wgtVar->setVal(wgt) ;
-    if (wgtError!=0.) {
-      _wgtVar->setError(wgtError) ;
+    _wgtVar->setVal(weight) ;
+    if (weightError!=0.) {
+      _wgtVar->setError(weightError) ;
     }
-  } else if (wgt != 1. && _errorMsgCount < 5) {
+  } else if (weight != 1. && _errorMsgCount < 5) {
     ccoutE(DataHandling) << "An event weight was given but no weight variable was defined"
         << " in the dataset '" << GetName() << "'. The weight will be ignored." << std::endl;
     ++_errorMsgCount;
@@ -1052,7 +976,7 @@ void RooDataSet::addFast(const RooArgSet& data, double wgt, double wgtError)
   fill();
 
   if (_wgtVar && _doWeightErrorCheck
-      && wgtError != 0. && wgtError != wgt*wgt //Exception for standard weight error, which need not be stored
+      && weightError != 0. && weightError != weight*weight //Exception for standard weight error, which need not be stored
       && _errorMsgCount < 5 && !_wgtVar->getAttribute("StoreError")) {
     coutE(DataHandling) << "An event weight error was passed to the RooDataSet '" << GetName()
         << "', but the weight variable '" << _wgtVar->GetName()
@@ -1763,4 +1687,60 @@ void RooDataSet::loadValuesFromSlices(RooCategory &indexCat, std::map<std::strin
       }
       _dstore->loadValues(sliceData->store(), cutVar, rangeName);
    }
+}
+
+/**
+ * \brief Prints the contents of the RooDataSet to the specified output stream.
+ *
+ * This function iterates through all events (rows) of the dataset and prints
+ * the value of each observable, along with the event's weight.
+ * It is designed to be robust, handling empty or invalid datasets gracefully,
+ * and works for datasets of any dimension.
+ *
+ * \param os The output stream (e.g., std::cout) to write the contents to.
+ */
+void RooDataSet::printContents(std::ostream& os) const
+{
+    os << "Contents of RooDataSet \"" << GetName() << "\"" << std::endl;
+
+    if (numEntries() == 0) {
+        os << "(dataset is empty)" << std::endl;
+        return;
+    }
+
+    if (get() == nullptr || get()->empty()) {
+        os << "(dataset has no observables)" << std::endl;
+        return;
+    }
+
+    for (int i = 0; i < numEntries(); ++i) {
+        const RooArgSet* row = get(i); // reuses internal buffers
+        os << "  Entry " << i << ": ";
+
+        bool first = true;
+        for (const auto* var : *row) {
+            if (!first) os << ", ";
+            first = false;
+
+            os << var->GetName() << "=";
+            if (auto realVar = dynamic_cast<const RooRealVar*>(var)) {
+                os << realVar->getVal();
+            } else if (auto catVar = dynamic_cast<const RooCategory*>(var)) {
+                os << catVar->getLabel();
+            } else {
+                os << "(unsupported type)"; //added as a precaution
+            }
+        }
+
+        os << ", weight=" << weight();
+
+        double lo;
+        double hi;
+        weightError(lo, hi);
+        if (lo != 0.0 || hi != 0.0) {
+            os << " ±[" << lo << "," << hi << "]";
+        }
+
+        os << std::endl;
+    }
 }

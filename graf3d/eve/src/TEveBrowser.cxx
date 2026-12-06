@@ -51,7 +51,6 @@ locally nor to manage its consistency.
 Handles also selected/highlighted colors and, in the future, drag-n-drop.
 */
 
-ClassImp(TEveListTreeItem);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Warn about access to function members that should never be called.
@@ -69,10 +68,10 @@ Pixel_t TEveListTreeItem::GetActiveColor() const
 {
    switch (fElement->GetSelectedLevel())
    {
-      case 1: return TColor::Number2Pixel(kBlue - 2);
-      case 2: return TColor::Number2Pixel(kBlue - 6);
-      case 3: return TColor::Number2Pixel(kCyan - 2);
-      case 4: return TColor::Number2Pixel(kCyan - 6);
+      case 1: return TVirtualX::Number2Pixel(kBlue - 2);
+      case 2: return TVirtualX::Number2Pixel(kBlue - 6);
+      case 3: return TVirtualX::Number2Pixel(kCyan - 2);
+      case 4: return TVirtualX::Number2Pixel(kCyan - 6);
    }
    return TGFrame::GetDefaultSelectedBackground();
 }
@@ -92,7 +91,6 @@ void TEveListTreeItem::Toggle()
 Composite GUI frame for parallel display of a TGListTree and TEveGedEditor.
 */
 
-ClassImp(TEveGListTreeEditorFrame);
 
 TString TEveGListTreeEditorFrame::fgEditorClass("TEveGedEditor");
 
@@ -463,7 +461,6 @@ void TEveGListTreeEditorFrame::ItemKeyPress(TGListTreeItem *entry, UInt_t keysym
 Specialization of TRootBrowser for Eve.
 */
 
-ClassImp(TEveBrowser);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Add "Export to CINT" into context-menu for class cl.
@@ -495,7 +492,7 @@ namespace
 enum EEveMenu_e {
    kNewMainFrameSlot, kNewTabSlot,
    kNewViewer,  kNewScene,
-   kNewBrowser, kNewCanvas, kNewCanvasExt, kNewTextEditor, kNewHtmlBrowser,
+   kNewBrowser, kNewCanvas, kNewCanvasExt, kNewTextEditor,
    kSel_PS_Ignore, kSel_PS_Element, kSel_PS_Projectable, kSel_PS_Compound,
    kSel_PS_PableCompound, kSel_PS_Master, kSel_PS_END,
    kHil_PS_Ignore, kHil_PS_Element, kHil_PS_Projectable, kHil_PS_Compound,
@@ -529,7 +526,6 @@ TEveBrowser::TEveBrowser(UInt_t w, UInt_t h) :
    fEvePopup->AddEntry("New &Canvas",         kNewCanvas);
    fEvePopup->AddEntry("New Canvas Ext",      kNewCanvasExt);
    fEvePopup->AddEntry("New Text &Editor",    kNewTextEditor);
-   // fEvePopup->AddEntry("New HTML Browser", kNewHtmlBrowser);
    fEvePopup->AddSeparator();
 
    {
@@ -629,18 +625,6 @@ void TEveBrowser::EveMenu(Int_t id)
          gROOT->ProcessLineFast(Form("new TGTextEditor((const char *)0, (const TGWindow *)0x%zx)", (size_t)gClient->GetRoot()));
          StopEmbedding();
          SetTabTitle("Editor", 1);
-         break;
-      }
-      case kNewHtmlBrowser: {
-         gSystem->Load("libGuiHtml");
-         if (gSystem->Load("libRHtml") >= 0)
-         {
-            StartEmbedding(1);
-            gROOT->ProcessLine(Form("new TGHtmlBrowser(\"https://root.cern/doc/master/classes.html\", \
-                              (const TGWindow *)0x%zx)", (size_t)gClient->GetRoot()));
-            StopEmbedding();
-            SetTabTitle("HTML", 1);
-         }
          break;
       }
       case kSel_PS_Ignore:

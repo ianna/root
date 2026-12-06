@@ -9,7 +9,7 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 /**
-  \defgroup tree Tree Library
+  \defgroup tree TTree
 
   RNTuple is the modern way of storing columnar datasets: please consider to use it
   before starting new projects based on TTree and related classes.
@@ -53,7 +53,7 @@ when it is desirable to have a high reading rate and not all columns are equally
 - [Add a column of Fundamental Types and Arrays thereof](\ref addcolumnoffundamentaltypes)
 - [Add a column of a STL Collection instances](\ref addingacolumnofstl)
 - [Add a column holding an object](\ref addingacolumnofobjs)
-- [Add a column holding a TObjectArray](\ref addingacolumnofobjs)
+- [Add a column holding a TClonesArray](\ref addingacolumnoftclonesarray)
 - [Fill the tree](\ref fillthetree)
 - [Add a column to an already existing Tree](\ref addcoltoexistingtree)
 - [An Example](\ref fullexample)
@@ -90,19 +90,19 @@ It is strongly recommended to persistify those as objects rather than lists of l
   name of the leaf, but have no effect.) If no type is given, the
   type of the variable is assumed to be the same as the previous
   variable. If the first variable does not have a type, it is
-  assumed of type F by default. The list of currently supported
+  assumed of type `F` by default. The list of currently supported
   types is given below:
    - `C` : a character string terminated by the 0 character
-   - `B` : an 8 bit signed integer (`Char_t`); Treated as a character when in an array.
+   - `B` : an 8 bit integer (`Char_t`); Mostly signed, might be unsigned in special platforms or depending on compiler flags, thus do not use std::int8_t as underlying variable since they are not equivalent; Treated as a character when in an array.
    - `b` : an 8 bit unsigned integer (`UChar_t`)
    - `S` : a 16 bit signed integer (`Short_t`)
    - `s` : a 16 bit unsigned integer (`UShort_t`)
    - `I` : a 32 bit signed integer (`Int_t`)
    - `i` : a 32 bit unsigned integer (`UInt_t`)
    - `F` : a 32 bit floating point (`Float_t`)
-   - `f` : a 21 bit floating point with truncated mantissa (`Float16_t`): 1 for the sign, 8 for the exponent and 12 for the mantissa.
+   - `f` : a 24 bit (or 32) floating point with truncated mantissa (`Float16_t`, stored as 3 bytes by default or as fixed-point arithmetic 4 bytes Int_t if range is customized; occupies 4 bytes in memory): By default, in disk, only 21 bits are used: 1 for the sign, 8 for the exponent and 12 for the mantissa. Can be customized with suffix `[min,max(,nbits)] `where `nbits` is for the mantissa.
    - `D` : a 64 bit floating point (`Double_t`)
-   - `d` : a 32 bit truncated floating point (`Double32_t`): 1 for the sign, 8 for the exponent and 23 for the mantissa.
+   - `d` : a 32 (or 24) bit floating point with truncated mantissa (`Double32_t`, stored as a 4 bytes Float_t by default or as 3 bytes if range is customized; occupies 8 bytes in memory): By default, in disk, 1 bit is used for the sign, 8 for the exponent and 23 for the mantissa. Can be customized to 3 bytes (24 bits) with suffix `[min,max(,nbits)]` where `nbits` is for the mantissa.
    - `L` : a 64 bit signed integer (`Long64_t`)
    - `l` : a 64 bit unsigned integer (`ULong64_t`)
    - `G` : a long signed integer, stored as 64 bit (`Long_t`)
@@ -133,13 +133,47 @@ It is strongly recommended to persistify those as objects rather than lists of l
   in an `Int_t` (/I) branch called `myArrSize`, the syntax for the `leaflist` string would
   be: `myArr[myArrSize]/d[0,twopi]`. Of course the number of bits could be specified,
   the standard rules of opaque typedefs annotation are valid. For example, if only
-  18 bits were sufficient, the syntax would become: `myArr[myArrSize]/d[0,twopi,18]`
+  18 bits were sufficient, the syntax would become: `myArr[myArrSize]/d[0,twopi,18]`.
+  See TStreamerElement::GetRange for further details.
+
+  Examples of writing/reading plain C arrays with fixed or variable length into/from TTrees:
+
+~~~ {.cpp}
+   TTree *t = new TTree("t", "t");
+   int n;
+   Double32_t arr[64];
+   // Double32_t* arr = new Double32_t[64]; // equivalent, later just remember delete[]
+   t->Branch("n", &n);
+   t->Branch("arr", arr, "arr[n]/d[0,1,32]");
+   t->Branch("arr_def", arr, "arr_def[n]/d");
+   t->Branch("arr_fix", arr, "arr_fix[64]/d[0,1,32]");
+   t->Branch("arr_fix_def", arr, "arr_fix_def[64]/d");
+   t->Branch("single", arr, "single/d[0,1,32]");
+   t->Branch("single_def", arr, "single_def/d");
+   for (int j = 0; j < 64; ++j) {
+      arr[j] = 0.01 * j;
+   }
+   n = 3;
+   t->Fill();
+   // Reading now:
+   const auto nEntries = t->GetEntries();
+   t->Scan();
+   for (auto name : {"arr", "arr_def", "arr_fix", "arr_fix_def", "single", "single_def"}) {
+      t->ResetBranchAddresses();
+      t->SetBranchAddress("n", &n);
+      t->SetBranchAddress(name, arr);
+      for (Long64_t i = 0; i < nEntries; ++i) {
+         t->GetEntry(i);
+         // Work with arr
+      }
+   }
+~~~
 
 \anchor addingacolumnofstl
 ## Adding a column holding STL collection instances (e.g. std::vector or std::list)
 
 ~~~ {.cpp}
-    auto branch = tree.Branch( branchname, STLcollection, buffsize, splitlevel);
+    auto branch = tree.Branch( branchname, STLcollection, bufsize, splitlevel);
 ~~~
 `STLcollection` is the address of a pointer to a container of the standard
 library such as `std::vector`, `std::list`, containing pointers, fundamental types
@@ -157,7 +191,7 @@ one must redefine the branch address before filling the branch
 again. This is done via the `TBranch::SetAddress` member function.
 
 \anchor addingacolumnofobjs
-## Add a column holding objects
+## Add a column holding objects (or a TObjArray)
 
 ~~~ {.cpp}
     MyClass object;
@@ -216,7 +250,7 @@ for which `TTree` has been heavily optimised, as well as `RNTuple`.*
 
 ~~~ {.cpp}
     // clonesarray is the address of a pointer to a TClonesArray.
-    auto branch = tree.Branch(branchname,clonesarray, bufsize, splitlevel)
+    auto branch = tree.Branch(branchname, clonesarray, bufsize, splitlevel)
 ~~~
 The TClonesArray is a direct access list of objects of the same class.
 For example, if the TClonesArray is an array of TTrack objects,
@@ -417,10 +451,11 @@ End_Macro
 #include "ROOT/StringConv.hxx"
 #include "TVirtualMutex.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 
 #include "TBranchIMTHelper.h"
 #include "TNotifyLink.h"
+
+#include <ROOT/StringUtils.hxx>
 
 #include <chrono>
 #include <cstddef>
@@ -444,7 +479,6 @@ constexpr Float_t kNEntriesResortInv = 1.f/kNEntriesResort;
 Int_t    TTree::fgBranchStyle = 1;  // Use new TBranch style with TBranchElement.
 Long64_t TTree::fgMaxTreeSize = 100000000000LL;
 
-ClassImp(TTree);
 
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
@@ -543,6 +577,10 @@ TTree::TFriendLock::~TFriendLock()
 ////////////////////////////////////////////////////////////////////////////////
 /// \class TTree::TClusterIterator
 /// Helper class to iterate over cluster of baskets.
+/// \note In contrast to class TListIter, looping here must NOT be done using
+/// `while (iter())` or `while (iter.Next())` that would lead to an infinite loop, but rather using
+/// `while( (auto clusterStart = iter()) < tree->GetEntries() )`.
+/// \see TTree::GetClusterIterator
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Regular constructor.
@@ -1931,9 +1969,9 @@ Int_t TTree::Branch(const char* foldername, Int_t bufsize /* = 32000 */, Int_t s
 ///      The variable type may be 0,1 or 2 characters. If no type is given,
 ///      the type of the variable is assumed to be the same as the previous
 ///      variable. If the first variable does not have a type, it is assumed
-///      of type F by default. The list of currently supported types is given below:
+///      of type `F` by default. The list of currently supported types is given below:
 ///         - `C` : a character string terminated by the 0 character
-///         - `B` : an 8 bit signed integer (`Char_t`); Treated as a character when in an array.
+///         - `B` : an 8 bit integer (`Char_t`); Mostly signed, might be unsigned in special platforms or depending on compiler flags, thus do not use std::int8_t as underlying variable since they are not equivalent; Treated as a character when in an array.
 ///         - `b` : an 8 bit unsigned integer (`UChar_t`)
 ///         - `S` : a 16 bit signed integer (`Short_t`)
 ///         - `s` : a 16 bit unsigned integer (`UShort_t`)
@@ -2628,9 +2666,9 @@ void TTree::Browse(TBrowser* b)
 /// assigned to the TTree via the TTree::SetTreeIndex() method.
 /// \see TTree::SetTreeIndex()
 
-Int_t TTree::BuildIndex(const char* majorname, const char* minorname /* = "0" */)
+Int_t TTree::BuildIndex(const char* majorname, const char* minorname /* = "0" */, bool long64major, bool long64minor)
 {
-   fTreeIndex = GetPlayer()->BuildIndex(this, majorname, minorname);
+   fTreeIndex = GetPlayer()->BuildIndex(this, majorname, minorname, long64major, long64minor);
    if (fTreeIndex->IsZombie()) {
       delete fTreeIndex;
       fTreeIndex = nullptr;
@@ -3365,7 +3403,7 @@ void TTree::CopyAddresses(TTree* tree, bool undo)
          continue;
       }
       if (undo) {
-         // Now we know whether the address has been transfered
+         // Now we know whether the address has been transferred
          tree->ResetBranchAddress(tbranch);
       } else {
          TBranchElement *mother = dynamic_cast<TBranchElement*>(leaf->GetBranch()->GetMother());
@@ -3809,7 +3847,7 @@ void TTree::Delete(Option_t* option /* = "" */)
       ResetBit(kMustCleanup);
    }
 
-   // Delete object from CINT symbol table so it can not be used anymore.
+   // Delete object from Cling symbol table so it can not be used anymore.
    gCling->DeleteGlobal(this);
 
    // Warning: We have intentional invalidated this object while inside a member function!
@@ -3845,6 +3883,11 @@ void TTree::DirectoryAutoAdd(TDirectory* dir)
 /// Draw expression varexp for specified entries.
 ///
 /// \return -1 in case of error or number of selected events in case of success.
+/// If `selection` involves an array variable `x[n]`, for example `x[] > 0` or
+/// `x > 0`, then we return the number of selected instances rather than number of events.
+/// In the output of `tree.Scan()`, instances are shown in individual printed rows, thus
+/// each event (tree entry) is split across the various instances (lines) of the array.
+/// In contrast, the function `GetEntries(selection)` always returns the number of entries selected.
 ///
 /// This function accepts TCut objects as arguments.
 /// Useful to use the string operator +
@@ -3865,6 +3908,11 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// \brief Draw expression varexp for entries and objects that pass a (optional) selection.
 ///
 /// \return -1 in case of error or number of selected events in case of success.
+/// If `selection` involves an array variable `x[n]`, for example `x[] > 0` or
+/// `x > 0`, then we return the number of selected instances rather than number of events.
+/// In the output of `tree.Scan()`, instances are shown in individual printed rows, thus
+/// each event (tree entry) is split across the various instances (lines) of the array.
+/// In contrast, the function `GetEntries(selection)` always returns the number of entries selected.
 ///
 /// \param [in] varexp
 /// \parblock
@@ -3878,7 +3926,8 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 ///                   vs "e2" vs "e3" and "e4" mapped on the current color palette.
 ///                   (to create histograms in the 2, 3, and 4 dimensional case,
 ///                   see section "Saving the result of Draw to an histogram")
-///   - "e1:e2:e3:e4:e5" with option "GL5D" produces a 5D plot using OpenGL. `gStyle->SetCanvasPreferGL(true)` is needed.
+///   - "e1:e2:e3:e4:e5" with option "GL5D" produces a 5D plot using OpenGL. `gStyle->SetCanvasPreferGL(true)` is
+///   needed.
 ///   - Any number of variables no fewer than two can be used with the options "CANDLE" and "PARA"
 ///   - An arbitrary number of variables can be used with the option "GOFF"
 ///
@@ -3917,7 +3966,8 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 ///   If the selection expression returns an array, it is iterated over in sync with the
 ///   array returned by the varexp argument (as described below in "Drawing expressions using arrays and array
 ///   elements"). For example, if, for a given event, varexp evaluates to
-///   `{1., 2., 3.}` and selection evaluates to `{0, 1, 0}`, the resulting histogram is filled with the value 2. For example, for each event here we perform a simple object selection:
+///   `{1., 2., 3.}` and selection evaluates to `{0, 1, 0}`, the resulting histogram is filled with the value 2. For
+///   example, for each event here we perform a simple object selection:
 ///   ~~~{.cpp}
 ///   // Muon_pt is an array: fill a histogram with the array elements > 100 in each event
 ///   tree->Draw('Muon_pt', 'Muon_pt > 100')
@@ -3992,7 +4042,8 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// | `fMatrix[][2]  - fResults[][]`   |  six       | on both 1st and 2nd dimensions of fResults |
 /// | `fMatrix[][2]  - fResults[3][]`  |  two       | on 1st dim of fMatrix and 2nd of fResults (at the same time) |
 /// | `fMatrix[][]   - fResults[][]`   |  six       | on 1st dim then on  2nd dim |
-/// | `fMatrix[][fResult[][]]`         |  30        | on 1st dim of fMatrix then on both dimensions of fResults.  The value if fResults[j][k] is used as the second index of fMatrix.|
+/// | `fMatrix[][fResult[][]]`         |  30        | on 1st dim of fMatrix then on both dimensions of fResults.  The
+/// value if fResults[j][k] is used as the second index of fMatrix.|
 ///
 ///
 /// In summary, TTree::Draw loops through all unspecified dimensions.  To
@@ -4125,9 +4176,9 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 ///          // 100 bins in x-direction; lower limit on x-axis is 10; upper limit is 60
 ///          //  50 bins in y-direction; lower limit on y-axis is .1; upper limit is .5
 /// ~~~
-/// By default, the specified histogram is reset.
-/// To continue to append data to an existing histogram, use "+" in front
-/// of the histogram name.
+/// By default, if a histogram with the same name is already registered to the current
+/// ROOT directory, the specified histogram is reset. To continue to append data to an
+/// existing histogram, use "+" in front of the histogram name.
 ///
 /// A '+' in front of the histogram name is ignored, when the name is followed by
 /// binning information as described in the previous paragraph.
@@ -4136,6 +4187,15 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// ~~~
 /// will not reset `hsqrt`, but will continue filling. This works for 1-D, 2-D
 /// and 3-D histograms.
+///
+/// Note that when the automatic registration of histograms is off (see \ref DisableObjectAutoRegistration() ),
+/// external histogram are not visible to TTree::Draw unless they are registered to the current directory explicitly.
+/// ~~~ {.cpp}
+///     auto histo = new TH1D("histo", ...);
+///     histo->SetDirectory(gDirectory);
+///     tree.Draw("sqrt(x)>>histo","y>0")
+/// ~~~
+/// When auto-registration is off, histograms created by TTree::Draw will still be registered to the current directory.
 ///
 /// ### Accessing collection objects
 ///
@@ -4213,7 +4273,7 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// -  `Length$`     : return the total number of element of this formula for this
 ///     entry (`==TTreeFormula::GetNdata()`)
 /// -  `Iteration$`  : return the current iteration over this formula for this
-///     entry (i.e. varies from 0 to `Length$`).
+///     entry (i.e. varies from 0 to `Length$ - 1`).
 /// -  `Length$(formula )`  : return the total number of element of the formula
 ///     given as a parameter.
 /// -  `Sum$(formula )`  : return the sum of the value of the elements of the
@@ -4253,8 +4313,8 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 ///     will draw the sum arr3 for the index 0 to 2 only if the
 ///     actual_size_of_arr3 is greater or equal to 3.
 ///     Note that the array in 'primary' is flattened/linearized thus using
-///     `Alt$` with multi-dimensional arrays of different dimensions in unlikely
-///     to yield the expected results.  To visualize a bit more what elements
+///     `Alt$` with multi-dimensional arrays of different dimensions is unlikely
+///     to yield the expected results. To visualize a bit more what elements
 ///     would be matched by TTree::Draw, TTree::Scan can be used:
 /// ~~~ {.cpp}
 ///        tree->Scan("arr1:Alt$(arr2,0)");
@@ -4327,7 +4387,7 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// ### Making a 5D plot using GL
 ///
 /// If option GL5D is specified together with 5 variables, a 5D plot is drawn
-/// using OpenGL. See $ROOTSYS/tutorials/io/tree/tree502_staff.C as example.
+/// using OpenGL. See tree502_staff.C as example.
 ///
 /// ### Making a parallel coordinates plot
 ///
@@ -4386,6 +4446,14 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 /// ~~~
 /// will not reset yplus, but will enter the selected entries at the end
 /// of the existing list.
+///
+/// Note that when the automatic registration of event lists is off (see \ref DisableObjectAutoRegistration() ),
+/// they are not visible to TTree::Draw unless they are registered to the current directory explicitly.
+/// ~~~ {.cpp}
+///     auto elist = new TEventList("elist", ...);
+///     elist->SetDirectory(gDirectory);
+///     tree.Draw(">>+elist","y>0")
+/// ~~~
 ///
 /// ### Using a TEventList, TEntryList or TEntryListArray as Input
 ///
@@ -4455,12 +4523,14 @@ Long64_t TTree::Draw(const char* varexp, const TCut& selection, Option_t* option
 ///  Once TTree::Draw has been called, it is possible to access useful
 ///  information still stored in the TTree object via the following functions:
 ///
-/// - GetSelectedRows() // return the number of values accepted by the selection expression. In case where no selection was specified, returns the number of values processed.
+/// - GetSelectedRows() // return the number of values accepted by the selection expression. In case where no selection
+/// was specified, returns the number of values processed.
 /// - GetV1()           // returns a pointer to the double array of V1
 /// - GetV2()           // returns a pointer to the double array of V2
 /// - GetV3()           // returns a pointer to the double array of V3
 /// - GetV4()           // returns a pointer to the double array of V4
-/// - GetW()            // returns a pointer to the double array of Weights where weight equal the result of the selection expression.
+/// - GetW()            // returns a pointer to the double array of Weights where weight equal the result of the
+/// selection expression.
 ///
 /// where V1,V2,V3 correspond to the expressions in
 /// ~~~ {.cpp}
@@ -4804,7 +4874,7 @@ static TBranch *R__FindBranchHelper(TObjArray *list, const char *branchname) {
 
       const char *name = where->GetName();
       UInt_t len = strlen(name);
-      if (len && name[len-1]==']') {
+      if (len && name[len - 1] == ']' && (brlen == 0 || branchname[brlen - 1] != ']')) {
          const  char *dim = strchr(name,'[');
          if (dim) {
             len = dim - name;
@@ -4835,63 +4905,45 @@ static TBranch *R__FindBranchHelper(TObjArray *list, const char *branchname) {
    return nullptr;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Return the branch that correspond to the path 'branchname', which can
-/// include the name of the tree or the omitted name of the parent branches.
-/// In case of ambiguity, returns the first match.
-
-TBranch* TTree::FindBranch(const char* branchname)
+TBranch *TTree::FindBranchFromSelf(const char *branchName)
 {
-   // We already have been visited while recursively looking
-   // through the friends tree, let return
-   if (kFindBranch & fFriendLockStatus) {
-      return nullptr;
-   }
-
-   if (!branchname)
-      return nullptr;
-
-   TBranch* branch = nullptr;
    // If the first part of the name match the TTree name, look for the right part in the
-   // list of branches.
-   // This will allow the branchname to be preceded by
-   // the name of this tree.
-   if (strncmp(fName.Data(),branchname,fName.Length())==0 && branchname[fName.Length()]=='.') {
-      branch = R__FindBranchHelper( GetListOfBranches(), branchname + fName.Length() + 1);
-      if (branch) return branch;
-   }
+   // list of branches. This will allow the branchName to be preceded by the name of this tree.
+   if (strncmp(fName.Data(), branchName, fName.Length()) == 0 && branchName[fName.Length()] == '.')
+      if (auto *br = R__FindBranchHelper(GetListOfBranches(), branchName + fName.Length() + 1))
+         return br;
+
    // If we did not find it, let's try to find the full name in the list of branches.
-   branch = R__FindBranchHelper(GetListOfBranches(), branchname);
-   if (branch) return branch;
+   if (auto *br = R__FindBranchHelper(GetListOfBranches(), branchName))
+      return br;
 
-   // If we still did not find, let's try to find it within each branch assuming it does not the branch name.
-   TIter next(GetListOfBranches());
-   while ((branch = (TBranch*) next())) {
-      TBranch* nestedbranch = branch->FindBranch(branchname);
-      if (nestedbranch) {
+   // If we still did not find, let's try to find it within each branch assuming it does not contain the branch name.
+   for (auto *branch : ROOT::Detail::TRangeStaticCast<TBranch>(*GetListOfBranches()))
+      if (auto *nestedbranch = branch->FindBranch(branchName))
          return nestedbranch;
-      }
-   }
 
-   // Search in list of friends.
+   return nullptr;
+}
+
+TBranch *TTree::FindBranchFromFriends(const char *branchName)
+{
    if (!fFriends) {
       return nullptr;
    }
+
    TFriendLock lock(this, kFindBranch);
-   TIter nextf(fFriends);
-   TFriendElement* fe = nullptr;
-   while ((fe = (TFriendElement*) nextf())) {
-      TTree* t = fe->GetTree();
+   for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(*fFriends)) {
+      TTree *t = frEl->GetTree();
       if (!t) {
          continue;
       }
       // If the alias is present replace it with the real name.
-      const char *subbranch = strstr(branchname, fe->GetName());
-      if (subbranch != branchname) {
+      const char *subbranch = strstr(branchName, frEl->GetName());
+      if (subbranch != branchName) {
          subbranch = nullptr;
       }
       if (subbranch) {
-         subbranch += strlen(fe->GetName());
+         subbranch += strlen(frEl->GetName());
          if (*subbranch != '.') {
             subbranch = nullptr;
          } else {
@@ -4902,18 +4954,43 @@ TBranch* TTree::FindBranch(const char* branchname)
       if (subbranch) {
          name << t->GetName() << "." << subbranch;
       } else {
-         name << branchname;
+         name << branchName;
       }
-      branch = t->FindBranch(name.str().c_str());
-      if (branch) {
-         return branch;
-      }
+      if (auto *br = t->FindBranch(name.str().c_str()))
+         return br;
    }
+
    return nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Find leaf..
+/// Return the branch that correspond to the path 'branchname', which can
+/// include the name of the tree or the omitted name of the parent branches.
+/// In case of ambiguity, returns the first match.
+/// \sa TTree::GetBranch
+
+TBranch *TTree::FindBranch(const char *branchname)
+{
+   // We already have been visited while recursively looking
+   // through the friends tree, let return
+   if (kFindBranch & fFriendLockStatus) {
+      return nullptr;
+   }
+
+   if (!branchname)
+      return nullptr;
+
+   if (auto *br = FindBranchFromSelf(branchname))
+      return br;
+
+   if (auto *br = FindBranchFromFriends(branchname))
+      return br;
+
+   return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Find first leaf containing searchname.
 
 TLeaf* TTree::FindLeaf(const char* searchname)
 {
@@ -5290,10 +5367,97 @@ TBranch *R__GetBranch(const TObjArray &branches, const char *name)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Returns a pointer to the branch with the given name, if it can be found in
+/// this tree. Otherwise, returns nullptr.
+TBranch *TTree::GetBranchFromSelf(const char *branchName)
+{
+   // Look for an exact match in the list of top level
+   // branches.
+   if (auto *br = static_cast<TBranch *>(fBranches.FindObject(branchName)))
+      return br;
+
+   // Look for an exact match in the mapping from branch name to TBranch *
+   // gathered when first reading the TTree from disk.
+   if (auto it = fNamesToBranches.find(branchName); it != fNamesToBranches.end())
+      return it->second;
+
+   // Search using branches, breadth first.
+   if (auto *br = R__GetBranch(fBranches, branchName))
+      return br;
+
+   // Search using leaves.
+   TObjArray *leaves = GetListOfLeaves();
+   Int_t nleaves = leaves->GetEntriesFast();
+   for (Int_t i = 0; i < nleaves; i++) {
+      TLeaf *leaf = (TLeaf *)leaves->UncheckedAt(i);
+      TBranch *branch = leaf->GetBranch();
+      if (!strcmp(branch->GetName(), branchName)) {
+         return branch;
+      }
+      if (!strcmp(branch->GetFullName(), branchName)) {
+         return branch;
+      }
+   }
+
+   return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Returns a pointer to the branch with the given name, if it can be found in
+/// the list of friends of this tree. Otherwise, returns nullptr.
+TBranch *TTree::GetBranchFromFriends(const char *branchName)
+{
+   if (!fFriends) {
+      return nullptr;
+   }
+
+   // Search in list of friends.
+   TFriendLock lock(this, kGetBranch);
+   TIter next(fFriends);
+   TFriendElement *fe = nullptr;
+   while ((fe = (TFriendElement *)next())) {
+      TTree *t = fe->GetTree();
+      if (t) {
+         TBranch *branch = t->GetBranch(branchName);
+         if (branch) {
+            return branch;
+         }
+      }
+   }
+
+   // Second pass in the list of friends when
+   // the branch name is prefixed by the tree name.
+   next.Reset();
+   while ((fe = (TFriendElement *)next())) {
+      TTree *t = fe->GetTree();
+      if (!t) {
+         continue;
+      }
+      const char *subname = strstr(branchName, fe->GetName());
+      if (subname != branchName) {
+         continue;
+      }
+      Int_t l = strlen(fe->GetName());
+      subname += l;
+      if (*subname != '.') {
+         continue;
+      }
+      subname++;
+      TBranch *branch = t->GetBranch(subname);
+      if (branch) {
+         return branch;
+      }
+   }
+
+   return nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Return pointer to the branch with the given name in this tree or its friends.
 /// The search is done breadth first.
+/// \sa TTree::FindBranch
 
-TBranch* TTree::GetBranch(const char* name)
+TBranch *TTree::GetBranch(const char *name)
 {
    // We already have been visited while recursively
    // looking through the friends tree, let's return.
@@ -5304,72 +5468,12 @@ TBranch* TTree::GetBranch(const char* name)
    if (!name)
       return nullptr;
 
-   // Look for an exact match in the list of top level
-   // branches.
-   TBranch *result = (TBranch*)fBranches.FindObject(name);
-   if (result)
-      return result;
+   if (auto *br = GetBranchFromSelf(name))
+      return br;
 
-   // Search using branches, breadth first.
-   result = R__GetBranch(fBranches, name);
-   if (result)
-     return result;
+   if (auto *br = GetBranchFromFriends(name))
+      return br;
 
-   // Search using leaves.
-   TObjArray* leaves = GetListOfLeaves();
-   Int_t nleaves = leaves->GetEntriesFast();
-   for (Int_t i = 0; i < nleaves; i++) {
-      TLeaf* leaf = (TLeaf*) leaves->UncheckedAt(i);
-      TBranch* branch = leaf->GetBranch();
-      if (!strcmp(branch->GetName(), name)) {
-         return branch;
-      }
-      if (!strcmp(branch->GetFullName(), name)) {
-         return branch;
-      }
-   }
-
-   if (!fFriends) {
-      return nullptr;
-   }
-
-   // Search in list of friends.
-   TFriendLock lock(this, kGetBranch);
-   TIter next(fFriends);
-   TFriendElement* fe = nullptr;
-   while ((fe = (TFriendElement*) next())) {
-      TTree* t = fe->GetTree();
-      if (t) {
-         TBranch* branch = t->GetBranch(name);
-         if (branch) {
-            return branch;
-         }
-      }
-   }
-
-   // Second pass in the list of friends when
-   // the branch name is prefixed by the tree name.
-   next.Reset();
-   while ((fe = (TFriendElement*) next())) {
-      TTree* t = fe->GetTree();
-      if (!t) {
-         continue;
-      }
-      const char* subname = strstr(name, fe->GetName());
-      if (subname != name) {
-         continue;
-      }
-      Int_t l = strlen(fe->GetName());
-      subname += l;
-      if (*subname != '.') {
-         continue;
-      }
-      subname++;
-      TBranch* branch = t->GetBranch(subname);
-      if (branch) {
-         return branch;
-      }
-   }
    return nullptr;
 }
 
@@ -5402,7 +5506,7 @@ Int_t TTree::GetBranchStyle()
 ////////////////////////////////////////////////////////////////////////////////
 /// Used for automatic sizing of the cache.
 ///
-/// Estimates a suitable size for the tree cache based on AutoFlush.
+/// Estimates a suitable size in bytes for the tree cache based on AutoFlush.
 /// A cache sizing factor is taken from the configuration. If this yields zero
 /// and withDefault is true the historical algorithm for default size is used.
 
@@ -5508,8 +5612,10 @@ Long64_t TTree::GetEntries(const char *selection)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return pointer to the 1st Leaf named name in any Branch of this Tree or
-/// any branch in the list of friend trees.
+/// Returns a number corresponding to:
+/// - The number of entries in this tree, if greater than zero
+/// - The number of entries in the first friend tree, if there are any friends
+/// - 0 otherwise
 
 Long64_t TTree::GetEntriesFriend() const
 {
@@ -5922,13 +6028,14 @@ Long64_t TTree::GetEntryNumberWithIndex(Long64_t major, Long64_t minor) const
 ////////////////////////////////////////////////////////////////////////////////
 /// Read entry corresponding to major and minor number.
 ///
-///  The function returns the total number of bytes read.
+///  The function returns the total number of bytes read; -1 if entry not found.
 ///  If the Tree has friend trees, the corresponding entry with
 ///  the index values (major,minor) is read. Note that the master Tree
 ///  and its friend may have different entry serial numbers corresponding
 ///  to (major,minor).
+/// \note See TTreeIndex::GetEntryNumberWithIndex for information about the maximum values accepted for major and minor
 
-Int_t TTree::GetEntryWithIndex(Int_t major, Int_t minor)
+Int_t TTree::GetEntryWithIndex(Long64_t major, Long64_t minor)
 {
    // We already have been visited while recursively looking
    // through the friends tree, let's return.
@@ -6033,7 +6140,7 @@ TTree* TTree::GetFriend(const char *friendname) const
 /// that you may not be able to take advantage of this feature.
 ///
 
-const char* TTree::GetFriendAlias(TTree* tree) const
+const char *TTree::GetFriendAlias(TTree *tree) const
 {
    if ((tree == this) || (tree == GetTree())) {
       return nullptr;
@@ -6044,30 +6151,60 @@ const char* TTree::GetFriendAlias(TTree* tree) const
    if (kGetFriendAlias & fFriendLockStatus) {
       return nullptr;
    }
-   if (!fFriends) {
+
+   // This is a TTree and it does not have any friends, we can return early
+   if (GetTree() == this && !fFriends)
       return nullptr;
-   }
-   TFriendLock lock(const_cast<TTree*>(this), kGetFriendAlias);
-   TIter nextf(fFriends);
-   TFriendElement* fe = nullptr;
-   while ((fe = (TFriendElement*) nextf())) {
-      TTree* t = fe->GetTree();
-      if (t == tree) {
-         return fe->GetName();
+
+   TFriendLock lock(const_cast<TTree *>(this), kGetFriendAlias);
+
+   auto lookForFriendNameInListOfFriends = [tree](const TList &friends) -> const char * {
+      for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(friends)) {
+         auto *frElTree = frEl->GetTree();
+         // Simplest case: we found a friend which tree is the same as the input tree
+         if (frElTree == tree)
+            return frEl->GetName();
+         // Try again: the friend tree might be actually a TChain
+         if (frElTree && frElTree->GetTree() == tree)
+            return frEl->GetName();
       }
-      // Case of a chain:
-      if (t && t->GetTree() == tree) {
-         return fe->GetName();
+      return nullptr;
+   };
+
+   // First, look for the immediate friends of this tree
+   if (fFriends) {
+      const char *friendAlias = lookForFriendNameInListOfFriends(*fFriends);
+      if (friendAlias)
+         return friendAlias;
+   }
+
+   // Then, check if this is a TChain and the current tree has friends
+   // The non-redundant scenario here is that the currently-available
+   // inner TTree of this TChain has a list of friends which the TChain
+   // itself doesn't know anything about.
+   if (const auto *innerListOfFriends = GetTree()->GetListOfFriends();
+       innerListOfFriends && innerListOfFriends != fFriends) {
+      const char *friendAlias = lookForFriendNameInListOfFriends(*innerListOfFriends);
+      if (friendAlias)
+         return friendAlias;
+   }
+
+   // Recursively look into the list of friends of this tree
+   if (fFriends) {
+      for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(*fFriends)) {
+         const char *friendAlias = frEl->GetTree()->GetFriendAlias(tree);
+         if (friendAlias)
+            return friendAlias;
       }
    }
-   // After looking at the first level,
-   // let's see if it is a friend of friends.
-   nextf.Reset();
-   fe = nullptr;
-   while ((fe = (TFriendElement*) nextf())) {
-      const char* res = fe->GetTree()->GetFriendAlias(tree);
-      if (res) {
-         return res;
+
+   // Recursively look into the list of friends of the inner tree
+   if (const auto *innerListOfFriends = GetTree()->GetListOfFriends();
+       innerListOfFriends && innerListOfFriends != fFriends) {
+      for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(*innerListOfFriends)) {
+         const char *friendAlias = frEl->GetTree()->GetFriendAlias(tree);
+         if (friendAlias)
+            return friendAlias;
       }
    }
    return nullptr;
@@ -6088,51 +6225,30 @@ TIterator* TTree::GetIteratorOnAllLeaves(bool dir)
    return new TTreeFriendLeafIter(this, dir);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Return pointer to the 1st Leaf named name in any Branch of this
-/// Tree or any branch in the list of friend trees.
-///
-/// The leaf name can contain the name of a friend tree with the
-/// syntax: friend_dir_and_tree.full_leaf_name
-/// the friend_dir_and_tree can be of the form:
-/// ~~~ {.cpp}
-///     TDirectoryName/TreeName
-/// ~~~
-
-TLeaf* TTree::GetLeafImpl(const char* branchname, const char *leafname)
+TLeaf *TTree::SearchLeafInListOfLeaves(const char *branchName, const char *leafName)
 {
-   TLeaf *leaf = nullptr;
-   if (branchname) {
-      TBranch *branch = FindBranch(branchname);
-      if (branch) {
-         leaf = branch->GetLeaf(leafname);
-         if (leaf) {
-            return leaf;
-         }
-      }
-   }
-   TIter nextl(GetListOfLeaves());
-   while ((leaf = (TLeaf*)nextl())) {
-      if (strcmp(leaf->GetFullName(), leafname) != 0 && strcmp(leaf->GetName(), leafname) != 0)
-         continue; // leafname does not match GetName() nor GetFullName(), this is not the right leaf
-      if (branchname) {
-         // check the branchname is also a match
+   for (auto *leaf : ROOT::Detail::TRangeStaticCast<TLeaf>(*GetListOfLeaves())) {
+      if (strcmp(leaf->GetFullName(), leafName) != 0 && strcmp(leaf->GetName(), leafName) != 0)
+         continue; // leafName does not match GetName() nor GetFullName(), this is not the right leaf
+      if (branchName) {
+         // check the branchName is also a match
          TBranch *br = leaf->GetBranch();
          // if a quick comparison with the branch full name is a match, we are done
-         if (!strcmp(br->GetFullName(), branchname))
+         if (!strcmp(br->GetFullName(), branchName))
             return leaf;
-         UInt_t nbch = strlen(branchname);
+         UInt_t nbch = strlen(branchName);
          const char* brname = br->GetName();
          TBranch *mother = br->GetMother();
-         if (strncmp(brname,branchname,nbch)) {
+         if (strncmp(brname, branchName, nbch)) {
             if (mother != br) {
                const char *mothername = mother->GetName();
                UInt_t motherlen = strlen(mothername);
-               if (!strcmp(mothername, branchname)) {
+               if (!strcmp(mothername, branchName)) {
                   return leaf;
-               } else if (nbch > motherlen && strncmp(mothername,branchname,motherlen)==0 && (mothername[motherlen-1]=='.' || branchname[motherlen]=='.')) {
+               } else if (nbch > motherlen && strncmp(mothername, branchName, motherlen) == 0 &&
+                          (mothername[motherlen - 1] == '.' || branchName[motherlen] == '.')) {
                   // The left part of the requested name match the name of the mother, let's see if the right part match the name of the branch.
-                  if (strncmp(brname,branchname+motherlen+1,nbch-motherlen-1)) {
+                  if (strncmp(brname, branchName + motherlen + 1, nbch - motherlen - 1)) {
                      // No it does not
                      continue;
                   } // else we have match so we can proceed.
@@ -6154,48 +6270,61 @@ TLeaf* TTree::GetLeafImpl(const char* branchname, const char *leafname)
       }
       return leaf;
    }
+
+   return nullptr;
+}
+
+TLeaf *TTree::SearchLeafInListOfFriends(const char *branchName, const char *leafName)
+{
    if (!fFriends) return nullptr;
-   TFriendLock lock(this,kGetLeaf);
-   TIter next(fFriends);
-   TFriendElement *fe;
-   while ((fe = (TFriendElement*)next())) {
-      TTree *t = fe->GetTree();
-      if (t) {
-         leaf = t->GetLeaf(branchname, leafname);
-         if (leaf) return leaf;
-      }
+   // The corresponding check is in GetLeaf
+   TFriendLock lock(this, kGetLeaf);
+
+   for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(*fFriends))
+      if (auto *t = frEl->GetTree())
+         if (auto *leaf = t->GetLeaf(branchName, leafName))
+            return leaf;
+
+   // Second pass in the list of friends when the leaf name is prefixed by the tree name
+   TString strippedArg;
+   for (auto *frEl : ROOT::Detail::TRangeStaticCast<TFriendElement>(*fFriends)) {
+      TTree *t = frEl->GetTree();
+      if (!t) continue;
+      const char *subLeafName = strstr(leafName, frEl->GetName());
+      if (subLeafName != leafName)
+         continue;
+      Int_t l = strlen(frEl->GetName());
+      subLeafName += l;
+      if (*subLeafName != '.')
+         continue;
+      subLeafName++;
+      strippedArg += subLeafName;
+      if (auto *leaf = t->GetLeaf(branchName, subLeafName))
+         return leaf;
    }
 
-   //second pass in the list of friends when the leaf name
-   //is prefixed by the tree name
-   TString strippedArg;
-   next.Reset();
-   while ((fe = (TFriendElement*)next())) {
-      TTree *t = fe->GetTree();
-      if (!t) continue;
-      const char *subname = strstr(leafname,fe->GetName());
-      if (subname != leafname) continue;
-      Int_t l = strlen(fe->GetName());
-      subname += l;
-      if (*subname != '.') continue;
-      subname++;
-      strippedArg += subname;
-      leaf = t->GetLeaf(branchname,subname);
-      if (leaf) return leaf;
-   }
    return nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return pointer to the 1st Leaf named name in any Branch of this
-/// Tree or any branch in the list of friend trees.
+/// Searches in this tree and any of its friends for a leaf named \p leafname in branch \p branchname , returns first
+/// match or nullptr if no match.
 ///
-/// The leaf name can contain the name of a friend tree with the
-/// syntax: friend_dir_and_tree.full_leaf_name
-/// the friend_dir_and_tree can be of the form:
+/// Search order:
 ///
-///     TDirectoryName/TreeName
-
+/// 1. Look for a \p branchname match (via FindBranch(branchname)):
+///     a. In the list of branches of this tree
+///     b. Recursively in nested branches of each branch of this tree
+///     c. In the friends of this tree
+/// 2. Look for matching \p branchname and \p leafname in list of leaves of this tree
+/// 3. Look for matching \p branchname and \p leafname in friends of this tree (eventually calling GetLeaf on each
+/// friend)
+///
+/// \note \p branchname can be an empty string, in which case the function will return the first leaf with matching
+///       \p leafname in any branch of this tree or any of its friends following the search order above.
+///
+/// \note \p leafname can contain the name of a friend tree with the syntax: `friend_dir_and_tree.full_leaf_name`. In
+///       particular, `friend_dir_and_tree` can be of the form `TDirectoryName/TreeName`.
 TLeaf* TTree::GetLeaf(const char* branchname, const char *leafname)
 {
    if (leafname == nullptr) return nullptr;
@@ -6206,16 +6335,27 @@ TLeaf* TTree::GetLeaf(const char* branchname, const char *leafname)
       return nullptr;
    }
 
-   return GetLeafImpl(branchname,leafname);
+   if (auto *br = FindBranch(branchname))
+      if (auto leaf = br->GetLeaf(leafname))
+         return leaf;
+
+   if (auto *leaf = SearchLeafInListOfLeaves(branchname, leafname))
+      return leaf;
+
+   if (auto *leaf = SearchLeafInListOfFriends(branchname, leafname))
+      return leaf;
+
+   return nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Return pointer to first leaf named "name" in any branch of this
-/// tree or its friend trees.
+/// Searches in this tree and any of its friends for a leaf named \p leafname , returns first leaf matching in any
+/// branch.
 ///
-/// \param[in] name may be in the form 'branch/leaf'
+/// See TTree::GetLeaf(const char* branchname, const char *leafname) for a description of the search order.
 ///
-
+/// \note \p name may be in the form `branch/leaf`
+///
 TLeaf* TTree::GetLeaf(const char *name)
 {
    // Return nullptr if name is invalid or if we have
@@ -6226,9 +6366,166 @@ TLeaf* TTree::GetLeaf(const char *name)
    std::string path(name);
    const auto sep = path.find_last_of('/');
    if (sep != std::string::npos)
-      return GetLeafImpl(path.substr(0, sep).c_str(), name+sep+1);
+      return GetLeaf(path.substr(0, sep).c_str(), name + sep + 1);
 
-   return GetLeafImpl(nullptr, name);
+   return GetLeaf(nullptr, name);
+}
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+/// \brief Helper detecting *any* file transition of a tree dataset
+///
+/// This is a generic helper, works if the dataset is a TTree or a TChain, and
+/// transitively detects transitions in friends.
+///
+/// Comparing `TChain::GetTreeNumber()` before and after a call to
+/// `TChain::LoadTree` only detects that the chain itself switched to another of
+/// its own sub-trees. It does *not* detect that one of the (possibly indirect)
+/// friends of the chain switched to a new file: in that case the cached
+/// TLeaf/TBranch pointers become dangling even though the tree number of the
+/// chain is unchanged.
+///
+/// `TChain::LoadTree` (both when the chain itself moves to a new tree and, via
+/// `TChain::RefreshFriendAddresses`, when only a friend was updated) calls
+/// `fNotify->Notify()`. Subscribing to that notification is therefore the
+/// reliable way to know that anything in the friend graph moved.
+///
+/// This derives directly from TNotifyLinkBase rather than using TNotifyLink<T>
+/// because the latter would require a dictionary for the instantiation.
+///
+/// We could also use
+/// ```
+/// struct TLeafRefresher {
+///    bool fDirty = true;
+///    bool Notify() { fDirty = true; return true; }
+/// };
+/// ```
+/// declared in TChain.h or InternalTreeUtils.hxx and genereate a dictionary for
+/// TNotifyLink<TLeafRefresher>.
+class FileTransitionDetector final : public TNotifyLinkBase {
+   /// Set to true initially so that the very first iteration performs the lookup.
+   bool fChanged = true;
+   TTree &fChain;
+
+public:
+   FileTransitionDetector(TTree &chain) : fChain(chain) { PrependLink(fChain); }
+
+   ~FileTransitionDetector() override { RemoveLink(fChain); }
+   FileTransitionDetector(const FileTransitionDetector &) = delete;
+   FileTransitionDetector &operator=(const FileTransitionDetector &) = delete;
+   FileTransitionDetector(FileTransitionDetector &&) = delete;
+   FileTransitionDetector &operator=(FileTransitionDetector &&) = delete;
+
+   /// Must return true: returning false would make TChain::LoadTree fail with -6.
+   Bool_t Notify() override
+   {
+      fChanged = true;
+      // Propagate to the rest of the list of subscribers, as TNotifyLink does.
+      if (fNext)
+         return fNext->Notify();
+      return true;
+   }
+
+   /// Returns true (once) if the chain or any of its direct or indirect friends
+   /// switched to a new tree since the last call.
+   bool CheckAndReset()
+   {
+      bool changed = fChanged;
+      fChanged = false;
+      return changed;
+   }
+};
+} // anonymous namespace
+
+////////////////////////////////////////////////////////////////////////////////
+/// Computes the extremum (minimum or maximum) for the input column name
+///
+/// It takes into account the following situations:
+///
+/// * The dataset is a TTree and contains the input column
+/// * The dataset is a TChain and contains the input column, in which case the methods detect file switching and update
+/// the leaf pointer correctly.
+/// * The dataset is a TChain, contains the input column, but some files miss it, in which case the methods skip the
+/// entries from those files.
+/// * The dataset has a friend TTree which contains the input column
+/// * The dataset is a TChain and has a friend TChain which contains the input column, in which case the methods detect
+/// file switching on the friend and update the leaf pointer correctly.
+/// * The dataset is a TChain and has a friend TChain. The input column is partially available in either the main or the
+/// friend chain. This can happen for example if the main chain has some files missing the input column and the user
+/// knowingly injects the input column in the files of the friend chain. In this case, the methods detect file switching
+/// at the boundary between files of the main chain, but also detect if there are file switches in the friend chain.
+/// Notably, the entries must still be overall aligned between the main chain and the friend one.
+double TTree::ComputeExtremum(const char *columname, double errVal, bool (*cmp)(double, double))
+{
+   // Ensure the TTree cursor is brought back to the current entry after computing the value
+   struct CurrentEntryRAII {
+
+      Long64_t fCurrentEntry;
+      TTree &fTree;
+
+      CurrentEntryRAII(TTree &tree) : fCurrentEntry(tree.GetReadEntry()), fTree(tree) {}
+
+      ~CurrentEntryRAII() { fTree.LoadTree(fCurrentEntry); }
+   } raii{*this};
+
+   // Initial lookup of the leaf name, this will find it whether it's in the
+   // current tree or in any of its friends
+   TLeaf *leaf = GetLeaf(columname);
+   if (!leaf) {
+      return 0;
+   }
+   TBranch *branch = leaf->GetBranch();
+   assert(branch); // leaf without a branch is not allowed by construction
+
+   // create cache if wanted
+   if (fCacheDoAutoInit)
+      SetCacheSizeAux();
+
+   FileTransitionDetector fileTransition{*this};
+   double extremum{errVal};
+   for (Long64_t i = 0; i < fEntries; ++i) {
+      const auto entryNumber = GetEntryNumber(i);
+      if (entryNumber < 0) break;
+      const auto localEntryNumber = LoadTree(entryNumber);
+      if (localEntryNumber < 0)
+         break;
+
+      // At every entry, we check if the processing has triggered a switch to
+      // a new file. We detect both a switch of the current tree in the chain
+      // (if this tree is a TChain) as well as a switch in any of its direct
+      // and indirect friends (if they are also a TChain)
+      if (fileTransition.CheckAndReset()) {
+         branch = nullptr;
+         leaf = GetLeaf(columname);
+         if (leaf) {
+            branch = leaf->GetBranch();
+            assert(branch); // leaf without a branch is not allowed by construction
+         }
+      }
+
+      // We accept that the leaf may not be present in one or more files in case
+      // it was found in a chain, we just continue processing the next entry
+      if (!leaf)
+         continue;
+
+      // If the branch belongs to a friend, the local entry number of the friend
+      // may differ from the one of the chain (e.g. when the friend is indexed).
+      // The owning TTree has already been positioned by TChain::LoadTree, so
+      // its read entry is the correct one to use.
+      auto *owningTree = branch->GetTree();
+      branch->GetEntry(owningTree->GetReadEntry());
+
+      auto leafLen{leaf->GetLen()};
+      for (decltype(leafLen) j = 0; j < leafLen; ++j) {
+         auto val = leaf->GetValue(j);
+         if (cmp(val, extremum)) {
+            extremum = val;
+         }
+      }
+   }
+
+   return extremum;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -6236,31 +6533,9 @@ TLeaf* TTree::GetLeaf(const char *name)
 /// if the Tree has an associated TEventList or TEntryList, the maximum
 /// is computed for the entries in this list.
 
-Double_t TTree::GetMaximum(const char* columname)
+Double_t TTree::GetMaximum(const char *columname)
 {
-   TLeaf* leaf = this->GetLeaf(columname);
-   if (!leaf) {
-      return 0;
-   }
-
-   // create cache if wanted
-   if (fCacheDoAutoInit)
-      SetCacheSizeAux();
-
-   TBranch* branch = leaf->GetBranch();
-   Double_t cmax = -DBL_MAX;
-   for (Long64_t i = 0; i < fEntries; ++i) {
-      Long64_t entryNumber = this->GetEntryNumber(i);
-      if (entryNumber < 0) break;
-      branch->GetEntry(entryNumber);
-      for (Int_t j = 0; j < leaf->GetLen(); ++j) {
-         Double_t val = leaf->GetValue(j);
-         if (val > cmax) {
-            cmax = val;
-         }
-      }
-   }
-   return cmax;
+   return ComputeExtremum(columname, std::numeric_limits<double>::lowest(), [](double a, double b) { return a > b; });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -6278,29 +6553,7 @@ Long64_t TTree::GetMaxTreeSize()
 
 Double_t TTree::GetMinimum(const char* columname)
 {
-   TLeaf* leaf = this->GetLeaf(columname);
-   if (!leaf) {
-      return 0;
-   }
-
-   // create cache if wanted
-   if (fCacheDoAutoInit)
-      SetCacheSizeAux();
-
-   TBranch* branch = leaf->GetBranch();
-   Double_t cmin = DBL_MAX;
-   for (Long64_t i = 0; i < fEntries; ++i) {
-      Long64_t entryNumber = this->GetEntryNumber(i);
-      if (entryNumber < 0) break;
-      branch->GetEntry(entryNumber);
-      for (Int_t j = 0;j < leaf->GetLen(); ++j) {
-         Double_t val = leaf->GetValue(j);
-         if (val < cmin) {
-            cmin = val;
-         }
-      }
-   }
-   return cmin;
+   return ComputeExtremum(columname, std::numeric_limits<double>::max(), [](double a, double b) { return a < b; });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -6534,6 +6787,14 @@ Long64_t TTree::LoadTree(Long64_t entry)
          if (fNotify) {
             if(!fNotify->Notify()) return -6;
          }
+         // We cannot know a priori if the branch(es) of the friend TChain(s) that were just
+         // updated were supposed to be connected to possibly a TChainElement of another chain
+         // that has befriended this TTree (i.e., one of the "external friends"). Thus, we
+         // forward the notification that one or more friend trees were updated to the friends
+         // of this TTree.
+         if (fExternalFriends)
+            for (auto external_fe : ROOT::Detail::TRangeStaticCast<TFriendElement>(*fExternalFriends))
+               external_fe->MarkUpdated();
       }
    }
 
@@ -7465,16 +7726,14 @@ void TTree::PrintCacheStats(Option_t* option) const
 /// filename must contain a valid class implementation derived from TSelector,
 /// where TSelector has the following member functions:
 ///
-/// - `Begin()`:         called every time a loop on the tree starts,
-///                      a convenient place to create your histograms.
-/// - `SlaveBegin()`:    called after Begin(), when on PROOF called only on the
-///                      slave servers.
-/// - `Process()`:       called for each event, in this function you decide what
-///                      to read and fill your histograms.
-/// - `SlaveTerminate`:  called at the end of the loop on the tree, when on PROOF
-///                      called only on the slave servers.
-/// - `Terminate()`:     called at the end of the loop on the tree,
-///                      a convenient place to draw/fit your histograms.
+/// - `Begin()`:          called every time a loop on the tree starts,
+///                       a convenient place to create your histograms.
+/// - `SlaveBegin()`:     called after Begin()
+/// - `Process()`:        called for each event, in this function you decide what
+///                       to read and fill your histograms.
+/// - `SlaveTerminate()`: called at the end of the loop on the tree
+/// - `Terminate()`:      called at the end of the loop on the tree,
+///                       a convenient place to draw/fit your histograms.
 ///
 /// If filename is of the form file.C, the file will be interpreted.
 ///
@@ -7544,16 +7803,14 @@ Long64_t TTree::Process(const char* filename, Option_t* option, Long64_t nentrie
 ///
 ///   The TSelector class has the following member functions:
 ///
-/// - `Begin()`:        called every time a loop on the tree starts,
-///                     a convenient place to create your histograms.
-/// - `SlaveBegin()`:   called after Begin(), when on PROOF called only on the
-///                     slave servers.
-/// - `Process()`:      called for each event, in this function you decide what
-///                     to read and fill your histograms.
-/// - `SlaveTerminate`: called at the end of the loop on the tree, when on PROOF
-///                     called only on the slave servers.
-/// - `Terminate()`:    called at the end of the loop on the tree,
-///                     a convenient place to draw/fit your histograms.
+/// - `Begin()`:          called every time a loop on the tree starts,
+///                       a convenient place to create your histograms.
+/// - `SlaveBegin()`:     called after Begin()
+/// - `Process()`:        called for each event, in this function you decide what
+///                       to read and fill your histograms.
+/// - `SlaveTerminate()`: called at the end of the loop on the tree
+/// - `Terminate()`:      called at the end of the loop on the tree,
+///                       a convenient place to draw/fit your histograms.
 ///
 ///  If the Tree (Chain) has an associated EventList, the loop is on the nentries
 ///  of the EventList, starting at firstentry, otherwise the loop is on the
@@ -7609,6 +7866,7 @@ TSQLResult* TTree::Query(const char* varexp, const char* selection, Option_t* op
 ///     A/D:Table[2]/F:Ntracks/I:astring/C
 /// ~~~
 /// otherwise branchDescriptor must be specified with the above syntax.
+/// See all available datatypes [here](\ref addcolumnoffundamentaltypes).
 ///
 /// - If the type of the first variable is not specified, it is assumed to be "/F"
 /// - If the type of any other variable is not specified, the type of the previous
@@ -8189,7 +8447,7 @@ void TTree::ResetBranchAddresses()
 /// \param firstentry first entry to scan
 /// \param nentries total number of entries to scan (starting from firstentry). Defaults to all entries.
 /// \note see TTree::SetScanField to control how many lines are printed between pagination breaks (Use 0 to disable pagination)
-/// \see TTreePlayer::Scan
+/// \see TTreePlayer::Scan, TTreePlayer::SetScanFileName, TTreePlayer::SetScanRedirect
 
 Long64_t TTree::Scan(const char* varexp, const char* selection, Option_t* option, Long64_t nentries, Long64_t firstentry)
 {
@@ -8448,9 +8706,9 @@ void TTree::SetAutoSave(Long64_t autos)
 /// - if bname="xxx*", apply to all branches with name starting with xxx
 ///
 /// see TRegexp for wildcarding options
-/// buffsize = branc basket size
+/// bufsize = branch basket size
 
-void TTree::SetBasketSize(const char* bname, Int_t buffsize)
+void TTree::SetBasketSize(const char* bname, Int_t bufsize)
 {
    Int_t nleaves = fLeaves.GetEntriesFast();
    TRegexp re(bname, true);
@@ -8463,7 +8721,7 @@ void TTree::SetBasketSize(const char* bname, Int_t buffsize)
          continue;
       }
       nb++;
-      branch->SetBasketSize(buffsize);
+      branch->SetBasketSize(bufsize);
    }
    if (!nb) {
       Error("SetBasketSize", "unknown branch -> '%s'", bname);
@@ -8500,6 +8758,65 @@ Int_t TTree::SetBranchAddress(const char* bname, void* addr, TClass* ptrClass, E
    return SetBranchAddress(bname, addr, nullptr, ptrClass, datatype, isptr);
 }
 
+Int_t TTree::SetBranchAddressImp(const char *bname, void *addr, TBranch **ptr, TClass *ptrClass, EDataType datatype,
+                                 bool isptr)
+{
+   if (auto *branchFromSelf = GetBranchFromSelf(bname)) {
+      Int_t res = CheckBranchAddressType(branchFromSelf, ptrClass, datatype, isptr);
+
+      // This will set the value of *ptr to branch.
+      if (res >= 0) {
+         // The check succeeded.
+         if ((res & kNeedEnableDecomposedObj) && !branchFromSelf->GetMakeClass())
+            branchFromSelf->SetMakeClass(true);
+         SetBranchAddressImp(branchFromSelf, addr, ptr);
+      } else {
+         if (ptr)
+            *ptr = nullptr;
+      }
+      return res;
+   }
+
+   // Check friends
+   // The next code section is going to look for the branch name "bname" in the friends. This could in principle be
+   // achieved by simply calling GetBranchFromFriends, or collapse this whole function to just searching for the branch
+   // with GetBranch. This may sometimes not be enough, for example when dealing with friendships with TChain, where
+   // a certain amount of information may not be propagated correctly by simply calling GetBranch.
+   if (fFriends) {
+      int status{kMissingBranch};
+      for (auto *fe : TRangeDynCast<TFriendElement>(fFriends)) {
+         if (auto *tree = fe->GetTree()) {
+            status = tree->SetBranchAddress(bname, addr, ptr, ptrClass, datatype, isptr, true);
+            if (status != kMatch) {
+               // Try again, the branch name may be prefixed by the tree name
+               std::string_view bnameView{bname};
+               if (ROOT::StartsWith(bnameView, fe->GetName())) {
+                  bnameView.remove_prefix(strlen(fe->GetName()));
+                  if (!bnameView.empty() && bnameView.front() == '.') {
+                     bnameView.remove_prefix(1);
+                     status = tree->SetBranchAddress(bnameView.data(), addr, ptr, ptrClass, datatype, isptr, true);
+                  }
+               }
+            }
+            // We exit early from visiting all friends only if a perfect match was found
+            if (status == kMatch)
+               return status;
+         }
+      }
+      // This allows for the valid case of friend TChain(s) which might hold
+      // the requested branch, but might not know it yet since they haven't loaded
+      // the tree. This is encoded in the kNoCheck == 5 value.
+      if (status != kMissingBranch)
+         return status;
+   }
+
+   // Branch not found
+   if (ptr)
+      *ptr = nullptr;
+
+   return kMissingBranch;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 /// Verify the validity of the type of addr before calling SetBranchAddress.
 /// See TTree::CheckBranchAddressType for the semantic of the return value.
@@ -8507,27 +8824,21 @@ Int_t TTree::SetBranchAddress(const char* bname, void* addr, TClass* ptrClass, E
 /// Note: See the comments in TBranchElement::SetAddress() for the
 /// meaning of the addr parameter and the object ownership policy.
 
-Int_t TTree::SetBranchAddress(const char* bname, void* addr, TBranch** ptr, TClass* ptrClass, EDataType datatype, bool isptr)
+Int_t TTree::SetBranchAddress(const char *bname, void *addr, TBranch **ptr, TClass *ptrClass, EDataType datatype,
+                              bool isptr)
 {
-   TBranch* branch = GetBranch(bname);
-   if (!branch) {
-      if (ptr) *ptr = nullptr;
+   auto res = SetBranchAddressImp(bname, addr, ptr, ptrClass, datatype, isptr);
+   if (res == kMissingBranch)
       Error("SetBranchAddress", "unknown branch -> %s", bname);
-      return kMissingBranch;
-   }
-
-   Int_t res = CheckBranchAddressType(branch, ptrClass, datatype, isptr);
-
-   // This will set the value of *ptr to branch.
-   if (res >= 0) {
-      // The check succeeded.
-      if ((res & kNeedEnableDecomposedObj) && !branch->GetMakeClass())
-         branch->SetMakeClass(true);
-      SetBranchAddressImp(branch,addr,ptr);
-   } else {
-      if (ptr) *ptr = nullptr;
-   }
    return res;
+}
+
+Int_t TTree::SetBranchAddress(const char *bname, void *addr, TBranch **ptr, TClass *ptrClass, EDataType datatype,
+                              bool isptr, bool)
+{
+   // This has been called while setting the branch address of friends of a TTree. We can't know a priori
+   // which friend actually has the branch bname, so we avoid printing an error in case of missing branch
+   return SetBranchAddressImp(bname, addr, ptr, ptrClass, datatype, isptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -8763,13 +9074,17 @@ void TTree::SetBranchStyle(Int_t style)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set maximum size of the file cache .
+/// Set maximum size of the file cache (TTreeCache) in bytes.
 //
-/// - if cachesize = 0 the existing cache (if any) is deleted.
+/// - if cachesize = 0 the existing cache (if any) is disabled (deleted if any).
+/// - if cachesize > 0, the cache is enabled or extended, if necessary
 /// - if cachesize = -1 (default) it is set to the AutoFlush value when writing
 ///    the Tree (default is 30 MBytes).
 ///
 /// The cacheSize might be clamped, see TFileCacheRead::SetBufferSize
+///
+/// TTreeCache's 'real' job is to actually prefetch (early grab from disk) the compressed data.
+/// The cachesize controls the size of the read bytes from disk.
 ///
 /// Returns:
 /// - 0 size set, cache was created if possible
@@ -8784,19 +9099,24 @@ Int_t TTree::SetCacheSize(Long64_t cacheSize)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Set the size of the file cache and create it if possible.
+/// Set the maximum size of the file cache (TTreeCache) in bytes and create it if possible.
 ///
 /// If autocache is true:
 /// this may be an autocreated cache, possibly enlarging an existing
 /// autocreated cache. The size is calculated. The value passed in cacheSize:
-/// - cacheSize =  0  make cache if default cache creation is enabled
+/// - cacheSize =  0  make cache if default cache creation is enabled.
+/// - cachesize >  0  the cache is enabled or extended, if necessary
 /// - cacheSize = -1  make a default sized cache in any case
 ///
 /// If autocache is false:
 /// this is a user requested cache. cacheSize is used to size the cache.
-/// This cache should never be automatically adjusted.
+/// This cache should never be automatically adjusted. If cachesize is
+/// 0, the cache is disabled (deleted if any).
 ///
 /// The cacheSize might be clamped, see TFileCacheRead::SetBufferSize
+///
+/// TTreeCache's 'real' job is to actually prefetch (early grab from disk) the compressed data.
+/// The cachesize controls the size of the read bytes from disk.
 ///
 /// Returns:
 /// - 0 size set, or existing autosized cache almost large enough.
@@ -9269,7 +9589,7 @@ void TTree::SetFileNumber(Int_t number)
 /// directly with numerical type variable rather than having to have the original
 /// set of classes (or a reproduction thereof).
 /// In other words, SetMakeClass sets the branch(es) into a
-/// mode that allow its reading via a set of independant variables
+/// mode that allow its reading via a set of independent variables
 /// (see the result of running TTree::MakeClass on your TTree) by changing the
 /// interpretation of the address passed to SetAddress from being the beginning
 /// of the object containing the data to being the exact location where the data
@@ -9611,7 +9931,7 @@ Int_t TTree::StopCacheLearningPhase()
 ////////////////////////////////////////////////////////////////////////////////
 /// Set the fTree member for all branches and sub branches.
 
-static void TBranch__SetTree(TTree *tree, TObjArray &branches)
+void ROOT::Internal::TreeUtils::TBranch__SetTree(TTree *tree, TObjArray &branches)
 {
    Int_t nb = branches.GetEntriesFast();
    for (Int_t i = 0; i < nb; ++i) {
@@ -9626,7 +9946,9 @@ static void TBranch__SetTree(TTree *tree, TObjArray &branches)
          }
       }
 
-      TBranch__SetTree(tree,*br->GetListOfBranches());
+      tree->RegisterBranchFullName({std::string{br->GetFullName()}, br});
+
+      ROOT::Internal::TreeUtils::TBranch__SetTree(tree, *br->GetListOfBranches());
    }
 }
 
@@ -9661,6 +9983,7 @@ void TTree::Streamer(TBuffer& b)
       fDirectory = nullptr;
       fCacheDoAutoInit = true;
       fCacheUserSet = false;
+      fNamesToBranches.clear();
       Version_t R__v = b.ReadVersion(&R__s, &R__c);
       if (R__v > 4) {
          b.ReadClassBuffer(TTree::Class(), this, R__v, R__s, R__c);
@@ -9668,7 +9991,7 @@ void TTree::Streamer(TBuffer& b)
          fBranches.SetOwner(true); // True needed only for R__v < 19 and most R__v == 19
 
          if (fBranchRef) fBranchRef->SetTree(this);
-         TBranch__SetTree(this,fBranches);
+         ROOT::Internal::TreeUtils::TBranch__SetTree(this, fBranches);
          TFriendElement__SetTree(this,fFriends);
 
          if (fTreeIndex) {
@@ -9716,7 +10039,7 @@ void TTree::Streamer(TBuffer& b)
       if (fEstimate <= 10000) fEstimate = 1000000;
       fBranches.Streamer(b);
       if (fBranchRef) fBranchRef->SetTree(this);
-      TBranch__SetTree(this,fBranches);
+      ROOT::Internal::TreeUtils::TBranch__SetTree(this, fBranches);
       fLeaves.Streamer(b);
       fSavedBytes = fTotBytes;
       if (R__v > 1) fIndexValues.Streamer(b);
@@ -9866,7 +10189,6 @@ Int_t TTree::Write(const char *name, Int_t option, Int_t bufsize)
 ///
 /// Iterator on all the leaves in a TTree and its friend
 
-ClassImp(TTreeFriendLeafIter);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a new iterator. By default the iteration direction
@@ -9961,4 +10283,26 @@ Option_t* TTreeFriendLeafIter::GetOption() const
 {
    if (fLeafIter) return fLeafIter->GetOption();
    return "";
+}
+
+TBranch *ROOT::Internal::TreeUtils::CallBranchImpRef(TTree &tree, const char *branchname, TClass *ptrClass,
+                                                     EDataType datatype, void *addobj, Int_t bufsize, Int_t splitlevel)
+{
+   return tree.BranchImpRef(branchname, ptrClass, datatype, addobj, bufsize, splitlevel);
+}
+
+TBranch *ROOT::Internal::TreeUtils::CallBranchImp(TTree &tree, const char *branchname, TClass *ptrClass, void *addobj,
+                                                  Int_t bufsize, Int_t splitlevel)
+{
+   return tree.BranchImp(branchname, ptrClass, addobj, bufsize, splitlevel);
+}
+
+Longptr_t ROOT::Internal::TreeUtils::GetBranchAddress(TBranch *branch)
+{
+   return reinterpret_cast<Longptr_t>(branch->GetAddress());
+}
+
+Longptr_t ROOT::Internal::TreeUtils::GetBranchElementObject(TBranchElement *branch)
+{
+   return reinterpret_cast<Longptr_t>(branch->GetObject());
 }

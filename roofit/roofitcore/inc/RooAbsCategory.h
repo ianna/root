@@ -18,9 +18,10 @@
 
 #include "RooAbsArg.h"
 
-#include <string>
-#include <map>
 #include <functional>
+#include <limits>
+#include <map>
+#include <string>
 #include <vector>
 
 class RooCatType;
@@ -121,7 +122,7 @@ public:
   lookupType(const char* label, bool printError=false) const;
   const RooCatType*
   R__SUGGEST_ALTERNATIVE("This interface is inefficient. Use lookupName() / lookupIndex()")
-  lookupType(const RooCatType& type, bool printError=false) const;
+  lookupType(const RooCatType& other, bool printError=false) const;
   TIterator*
   R__SUGGEST_ALTERNATIVE("This interface is inefficient. Use begin(), end() or range-based for loops.")
   typeIterator() const;
@@ -202,11 +203,10 @@ protected:
 
   friend class RooVectorDataStore ;
   void syncCache(const RooArgSet* set=nullptr) override ;
-  void copyCache(const RooAbsArg* source, bool valueOnly=false, bool setValueDirty=true) override ;
+  void copyCache(const RooAbsArg *source, bool valueOnly = false, bool setValDirty = true) override;
   void setCachedValue(double value, bool notifyClients = true) final;
   void attachToTree(TTree& t, Int_t bufSize=32000) override ;
   void attachToVStore(RooVectorDataStore& vstore) override ;
-  void setTreeBranchStatus(TTree& t, bool active) override ;
   void fillTreeBranch(TTree& t) override ;
 
   RooCatType* retrieveLegacyState(value_type index) const;
@@ -221,7 +221,7 @@ protected:
   static const decltype(_stateNames)::value_type& invalidCategory();
 
 private:
-  TreeReadBuffer *_treeReadBuffer = nullptr; //! A buffer for reading values from trees
+  TreeReadBuffer *_treeReadBuffer = nullptr; ///<! A buffer for reading values from trees
 
   ClassDefOverride(RooAbsCategory, 4) // Abstract discrete variable
 };

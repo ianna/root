@@ -16,10 +16,6 @@
 //    stressGUI -help
 //
 
-#include <cstdlib>
-#include <ctime>
-#include <iostream>
-#include <snprintf.h>
 #include <TString.h>
 #include <TROOT.h>
 #include <TClass.h>
@@ -31,10 +27,17 @@
 #include <TDatime.h>
 #include <TFile.h>
 #include <TObjArray.h>
+#include <TRootEmbeddedCanvas.h>
+#include <TCanvas.h>
+#include <TGraph.h>
+#include <TAxis.h>
+#include <TMath.h>
 
 #include <TGFrame.h>
 #include <TImage.h>
+#include <TASUtils.h>
 #include <TCanvas.h>
+#include <TFrame.h>
 
 #include <TMD5.h>
 #include <TG3DLine.h>
@@ -72,10 +75,10 @@
 #include <TControlBarImp.h>
 #include <TGSpeedo.h>
 #include <TGShapedFrame.h>
+#include <TGStatusBar.h>
 #include <TGSplitFrame.h>
 #include <TGTextEditor.h>
 #include <TRootHelpDialog.h>
-#include <TGHtmlBrowser.h>
 #include <HelpText.h>
 #include <TSystemDirectory.h>
 #include <TInterpreter.h>
@@ -84,12 +87,18 @@
 
 #include <TRecorder.h>
 
+#include <cstdlib>
+#include <ctime>
+#include <iostream>
+#include <cstdio>
+
 // Global variables.
 RedirectHandle_t gRH;
 Int_t    gTestNum = 0;
 Bool_t   gOptionRef  = kFALSE;
 Bool_t   gOptionKeep = kFALSE;
 Bool_t   gOptionFull = kFALSE;
+Bool_t   gOptionDebug = kFALSE;
 char     gLine[80];
 Int_t    sizes[100];
 TString  gTmpfilename;
@@ -132,25 +141,27 @@ Bool_t VerifySize(const char *filename, const char *title)
          success = kFALSE;
       else
          success = kTRUE;
-
-      snprintf(gLine,80,"Test %2d: %s", gTestNum, title);
-      const Int_t nch = strlen(gLine);
-      if (success) {
-         std::cout << gLine;
-         for (Int_t i = nch; i < 67; i++) std::cout << ".";
-         std::cout << " OK" << std::endl;
-      } else {
-         std::cout << gLine;
-         for (Int_t i = nch; i < 63; i++) std::cout << ".";
-         std::cout << " FAILED" << std::endl;
-         std::cout << "         File Size = "  << fsize << std::endl;
-         std::cout << "          Ref Size = "  << sizes[gTestNum] << std::endl;
-      }
    } else {
       fprintf(sgref, "%5d%10d\n", gTestNum, fsize);
       success = kTRUE;
    }
-   if (!gOptionKeep && success) gSystem->Unlink(filename);
+
+   snprintf(gLine,80,"Test %2d: %s", gTestNum, title);
+   const Int_t nch = strlen(gLine);
+   if (success) {
+      std::cout << gLine;
+      for (Int_t i = nch; i < 67; i++) std::cout << ".";
+      std::cout << (gOptionRef ? " REF" : " OK") << std::endl;
+   } else {
+      std::cout << gLine;
+      for (Int_t i = nch; i < 63; i++) std::cout << ".";
+      std::cout << " FAILED" << std::endl;
+      std::cout << "         File Size = "  << fsize << std::endl;
+      std::cout << "          Ref Size = "  << sizes[gTestNum] << std::endl;
+   }
+
+   if (!gOptionKeep && success)
+      gSystem->Unlink(filename);
    return success;
 }
 
@@ -171,13 +182,13 @@ void ProcessFrame(TGFrame *f, const char *title)
    else
       outfile.Form("sgui_%02d.png", gTestNum);
 
-   TImage *img = TImage::Create();
    f->RaiseWindow();
-   img->FromWindow(f->GetId());
-   img->WriteImage(outfile);
+   auto img = TASUtils::FromWindow(f->GetId());
+   if (img)
+      img->WriteImage(outfile);
 
    if (!gOptionRef) {
-      if (!strstr(title, "Pack Frames") && !strstr(title, "HTML Browser")) {
+      if (!strstr(title, "Pack Frames")) {
          gSystem->RedirectOutput(gTmpfilename.Data(), "w", &gRH);
          TString macrofile = TString::Format("sgui_%02d.C", gTestNum);
          ((TGMainFrame *)f)->SaveSource(macrofile);
@@ -188,7 +199,6 @@ void ProcessFrame(TGFrame *f, const char *title)
    }
    VerifySize(outfile, title);
 
-   delete img;
    gErrorIgnoreLevel = 0;
    gTestNum++;
 }
@@ -1997,44 +2007,144 @@ void testHelpDialog()
    hd->CloseWindow();
 }
 
-////////////////////////////////////////////////////////////////////////////////
 
-////////////////////////////////////////////////////////////////////////////////
-/// Test the ASImage palette editor.
+class EmbedCanvasFrame : public TGMainFrame {
 
-void testPaletteEditor()
+private:
+   TRootEmbeddedCanvas *fEcan;
+   TGStatusBar *fStatusBar;
+
+public:
+   EmbedCanvasFrame(const TGWindow *p, UInt_t w, UInt_t h);
+   ~EmbedCanvasFrame() override;
+   void DoExit();
+   void DoDraw();
+   void SetStatusText(const char *txt, Int_t pi);
+   void EventInfo(Int_t event, Int_t px, Int_t py, TObject *selected);
+};
+
+void EmbedCanvasFrame::DoDraw()
 {
-   const char *fname = "galaxy.root";
-   TFile *gal = 0;
-   if (!gSystem->AccessPathName(fname)) {
-      gal = TFile::Open(fname);
-   } else {
-      gal = TFile::Open(Form("http://root.cern/files/%s",fname));
+   // Draw something in the canvas
+
+   TCanvas *c1 = fEcan->GetCanvas();
+   c1->SetFillColor(42);
+   c1->SetGrid();
+   const Int_t n = 20;
+   Double_t x[n], y[n];
+   for (Int_t i = 0; i < n; i++) {
+      x[i] = i * 0.1;
+      y[i] = 10 * TMath::Sin(x[i] + 0.2);
+      // printf(" i %i %f %f \n", i, x[i], y[i]);
    }
-   if (!gal) return;
-   TImage *img = (TImage*)gal->Get("n4254");
-   //img->Draw();
+   TGraph *gr = new TGraph(n, x, y);
+   gr->SetLineColor(2);
+   gr->SetLineWidth(4);
+   gr->SetMarkerColor(4);
+   gr->SetMarkerStyle(21);
+   gr->SetTitle("a simple graph");
+   gr->GetXaxis()->SetTitle("X title");
+   gr->GetYaxis()->SetTitle("Y title");
+   gr->Draw("ACP");
 
-   TASPaletteEditor *f = new TASPaletteEditor((TAttImage *)img, 80, 25);
-   ProcessFrame((TGMainFrame*)f, "Palette Editor");
-   f->CloseWindow();
-
-   delete img;
+   // TCanvas::Update() draws the frame, after which it can be changed
+   c1->Update();
+   c1->GetFrame()->SetFillColor(21);
+   c1->GetFrame()->SetBorderSize(12);
+   c1->Modified();
+   c1->Update();
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
-////////////////////////////////////////////////////////////////////////////////
-/// Test the HTML Browser.
-
-void testHtmlBrowser()
+void EmbedCanvasFrame::DoExit()
 {
-   TGHtmlBrowser *b = new TGHtmlBrowser("https://bellenot.web.cern.ch/public/html_test/html_test.html");
-   ProcessFrame((TGMainFrame*)b, "HTML Browser 1");
-   b->Selected("https://bellenot.web.cern.ch/public/html_test/gallery/");
-   ProcessFrame((TGMainFrame*)b, "HTML Browser 2");
-   b->CloseWindow();
+   printf("Exit application...");
+   gApplication->Terminate(0);
 }
+
+void EmbedCanvasFrame::SetStatusText(const char *txt, Int_t pi)
+{
+   // Set text in status bar.
+   fStatusBar->SetText(txt, pi);
+}
+
+void EmbedCanvasFrame::EventInfo(Int_t event, Int_t px, Int_t py, TObject *selected)
+{
+   //  Writes the event status in the status bar parts
+
+   const char *text0 = selected->GetTitle();
+   SetStatusText(text0, 0);
+   const char *text1 = selected->GetName();
+   SetStatusText(text1, 1);
+   TString text2;
+   if (event == kKeyPress)
+      text2.Form("%c", (char)px);
+   else
+      text2.Form("%d,%d", px, py);
+   SetStatusText(text2.Data(), 2);
+   const char *text3 = selected->GetObjectInfo(px, py);
+   SetStatusText(text3, 3);
+}
+
+EmbedCanvasFrame::EmbedCanvasFrame(const TGWindow *p, UInt_t w, UInt_t h) : TGMainFrame(p, w, h)
+{
+   // Create the embedded canvas
+   fEcan = new TRootEmbeddedCanvas(nullptr, this, 500, 400);
+   Int_t wid = fEcan->GetCanvasWindowId();
+   TCanvas *myc = new TCanvas("MyCanvas", 10, 10, wid);
+   fEcan->AdoptCanvas(myc);
+   //myc->Connect("ProcessedEvent(Int_t,Int_t,Int_t,TObject*)", "EmbedCanvasFrame", this,
+   //             "EventInfo(Int_t,Int_t,Int_t,TObject*)");
+
+   AddFrame(fEcan, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX | kLHintsExpandY, 0, 0, 1, 1));
+   // status bar
+   Int_t parts[] = {45, 15, 10, 30};
+   fStatusBar = new TGStatusBar(this, 50, 10, kVerticalFrame);
+   fStatusBar->SetParts(parts, 4);
+   fStatusBar->Draw3DCorner(kFALSE);
+   AddFrame(fStatusBar, new TGLayoutHints(kLHintsExpandX, 0, 0, 10, 0));
+
+   // Create a horizontal frame containing two buttons
+   TGHorizontalFrame *hframe = new TGHorizontalFrame(this, 200, 40);
+
+   TGTextButton *draw = new TGTextButton(hframe, "&Draw");
+   // do not try to connect while dicitionaty is not generated
+   // draw->Connect("Clicked()", "EmbedCanvasFrame", this, "DoDraw()");
+   hframe->AddFrame(draw, new TGLayoutHints(kLHintsCenterX, 5, 5, 3, 4));
+   TGTextButton *exit = new TGTextButton(hframe, "&Exit ");
+   // do not try to connect while dicitionaty is not generated
+   // exit->Connect("Pressed()", "EmbedCanvasFrame", this, "DoExit()");
+   hframe->AddFrame(exit, new TGLayoutHints(kLHintsCenterX, 5, 5, 3, 4));
+
+   AddFrame(hframe, new TGLayoutHints(kLHintsCenterX, 2, 2, 2, 2));
+
+   // Set a name to the main frame
+   SetWindowName("Embedded Canvas Status Info");
+   MapSubwindows();
+
+   // Initialize the layout algorithm via Resize()
+   Resize(GetDefaultSize());
+
+   // Map main frame
+   MapWindow();
+}
+
+EmbedCanvasFrame::~EmbedCanvasFrame()
+{
+   // Clean up main frame...
+   Cleanup();
+   delete fEcan;
+}
+
+void testembedCanvas()
+{
+   // Popup the GUI...
+   auto mainframe = new EmbedCanvasFrame(gClient->GetRoot(), 200, 200);
+   mainframe->Pop();
+   mainframe->DoDraw();
+   ProcessFrame((TGMainFrame *)mainframe, "Embed Canvas");
+   mainframe->CloseWindow();
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////
 //                             ROOT GUI tutorials
@@ -2047,6 +2157,7 @@ const char *excluded[] = {
    "customContextMenu.C",
    "customTH1Fmenu",
    "exec_macro",
+   "games",
    "guitest0",
    0
 };
@@ -2057,21 +2168,21 @@ const char *excluded[] = {
 Int_t bexec(TString &dir, const char *macro)
 {
 #ifdef WIN32
-   return gSystem->Exec(TString::Format("set ROOT_HIST=0 & root.exe -l -q exec_macro.C(\\\"%s/%s\\\") >nul 2>&1", dir.Data(), macro));
+   return gSystem->Exec(TString::Format("set ROOT_HIST=0 & root.exe -l -q --web=off exec_macro.C(\\\"%s/%s\\\") >nul 2>&1", dir.Data(), macro));
 #else
-   return gSystem->Exec(TString::Format("ROOT_HIST=0 root.exe -l -q exec_macro.C\\(\\\"%s/%s\\\"\\) >&/dev/null", dir.Data(), macro));
+   return gSystem->Exec(TString::Format("ROOT_HIST=0 root.exe -l -q --web=off exec_macro.C\\(\\\"%s/%s\\\"\\) >&/dev/null", dir.Data(), macro));
 #endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Run the macros available in $ROOTSYS/tutorials/gui
+/// Run the macros available in $ROOTSYS/tutorials/visualisation/gui
 
 void run_tutorials()
 {
    gClient->HandleInput();
    gSystem->Sleep(50);
    gSystem->ProcessEvents();
-   TString dir = gRootSys + "/tutorials/gui";
+   TString dir = gRootSys + "/tutorials/visualisation/gui";
    TString savdir = gSystem->WorkingDirectory();
    TSystemDirectory sysdir(dir.Data(), dir.Data());
    TList *files = sysdir.GetListOfFiles();
@@ -2083,12 +2194,12 @@ void run_tutorials()
       bexec(dir, "hsimple.C");
       gSystem->Unlink("hsimple_1.png");
    }
-   dir += "/tree";
+   dir += "io/tree/";
    reqfile = dir + "/cernstaff.root";
    if (gSystem->AccessPathName(reqfile, kFileExists)) {
-      bexec(dir, "cernbuild.C");
+      bexec(dir, "tree500_cernbuild.C");
    }
-   dir = gRootSys + "/tutorials/gui";
+   dir = gRootSys + "/tutorials/visualisation/gui";
 
    if (files) {
       TIter next(files);
@@ -2113,7 +2224,7 @@ void run_tutorials()
       }
       delete files;
    }
-   dir = gRootSys + "/tutorials/image";
+   dir = gRootSys + "/tutorials/visualisation/image";
    bexec(dir, "galaxy_image.C");
    ProcessMacro("galaxy_image.C", "galaxy_image.C");
 
@@ -2155,7 +2266,7 @@ void guitest_playback()
    printf("Guitest Playback..............................................");
    gSystem->RedirectOutput(gTmpfilename.Data(), "w", &gRH);
    TString savdir = gSystem->WorkingDirectory();
-   TString dir = gRootSys + "/tutorials/gui";
+   TString dir = gRootSys + "/tutorials/visualisation/gui";
    gSystem->ChangeDirectory(dir.Data());
 
    // first delete old files, if any
@@ -2199,7 +2310,7 @@ void guitest_playback()
    guitest_ref[10] = 68657;
    for (i=0;i<11;++i) {
       printf("guitest %02d: output............................................", i+1);
-      if (TMath::Abs(guitest_ref[i] - guitest_size[i]) <= guitest_err[i]) {
+      if (std::abs(guitest_ref[i] - guitest_size[i]) <= guitest_err[i]) {
          printf("..... OK\n");
          // delete successful tests, keep only the failing ones (for verification)
          gSystem->Unlink(TString::Format("%s/guitest%03d.C", dir.Data(), i+1));
@@ -2230,7 +2341,7 @@ void dnd_playback()
 #else
    filename += "_x11.root";
 #endif
-   TString dir = gRootSys + "/tutorials/gui";
+   TString dir = gRootSys + "/tutorials/visualisation/gui";
    gSystem->ChangeDirectory(dir.Data());
 
    TStopwatch sw;
@@ -2265,7 +2376,7 @@ void mditest_playback()
    printf("MDI Test Playback.............................................");
    gSystem->RedirectOutput(gTmpfilename.Data(), "w", &gRH);
    TString savdir = gSystem->WorkingDirectory();
-   TString dir = gRootSys + "/tutorials/gui";
+   TString dir = gRootSys + "/tutorials/visualisation/gui";
    gSystem->ChangeDirectory(dir.Data());
 
    TStopwatch sw;
@@ -2300,7 +2411,7 @@ void graph_edit_playback()
    printf("Graphic Editors Playback......................................");
    gSystem->RedirectOutput(gTmpfilename.Data(), "w", &gRH);
    TString savdir = gSystem->WorkingDirectory();
-   TString dir = gRootSys + "/tutorials/graphics";
+   TString dir = gRootSys + "/tutorials/visualisation/graphics";
    gSystem->ChangeDirectory(dir.Data());
 
    TStopwatch sw;
@@ -2335,7 +2446,7 @@ void fitpanel_playback()
    printf("Fit Panel Playback ...........................................");
    gSystem->RedirectOutput(gTmpfilename.Data(), "w", &gRH);
    TString savdir = gSystem->WorkingDirectory();
-   TString dir = gRootSys + "/tutorials/fit";
+   TString dir = gRootSys + "/tutorials/math/fit";
    gSystem->ChangeDirectory(dir.Data());
 
    TStopwatch sw;
@@ -2416,7 +2527,7 @@ void stressGUI()
    gBenchmark->Start("stressGUI");
 
    if (!gOptionRef) {
-      std::cout << "*  Running macros in $ROOTSYS/tutorials/gui - S T R E S S            *" <<std::endl;
+      std::cout << "*  Running macros in tutorials/visualisation/gui - S T R E S S       *" <<std::endl;
       std::cout << "**********************************************************************" <<std::endl;
    }
    run_tutorials();
@@ -2452,8 +2563,7 @@ void stressGUI()
    testSplitFrame();
    testControlBars();
    testHelpDialog();
-   testPaletteEditor();
-   testHtmlBrowser();
+   testembedCanvas();
 
    if (!gOptionRef) {
 
@@ -2526,6 +2636,9 @@ void stressGUI()
       fclose(sgref);
    }
    gSystem->Unlink(gTmpfilename.Data());
+   if (gOptionDebug) {
+      gClient->GetPicturePool()->Print();
+   }
 #ifdef WIN32
    gSystem->Exec("erase /q /s TxtEdit* >nul 2>&1");
    gSystem->Exec("erase /q /s TxtView* >nul 2>&1");
@@ -2549,6 +2662,7 @@ int main(int argc, char *argv[])
    gOptionRef  = kFALSE;
    gOptionKeep = kFALSE;
    gOptionFull = kFALSE;
+   gOptionDebug = kFALSE;
    gTmpfilename = "stress-gui";
    FILE *f = gSystem->TempFileName(gTmpfilename);
    fclose(f);
@@ -2556,6 +2670,7 @@ int main(int argc, char *argv[])
       if (!strcmp(argv[i], "-ref")) gOptionRef = kTRUE;
       if (!strcmp(argv[i], "-keep")) gOptionKeep = kTRUE;
       if (!strcmp(argv[i], "-full")) gOptionFull = kTRUE;
+      if (!strcmp(argv[i], "-debug")) gOptionDebug = kTRUE;
       if (!strcmp(argv[i], "-help") || !strcmp(argv[i], "-?")) {
          printf("Usage: stressGUI [-ref] [-keep] [-full] [-help] [-?] \n");
          printf("Options:\n");
@@ -2564,6 +2679,9 @@ int main(int argc, char *argv[])
          printf("\n");
          printf("  -keep: Keep the png files even for passed tests\n");
          printf("        (by default the png files are deleted)\n");
+         printf("\n");
+         printf("  -debug: print debug information like for example\n");
+         printf("          picture refcount\n");
          printf("\n");
          printf("  -full: Full test: replay also recorder sessions\n");
          printf("        (guitest, drag and drop, fitpanel, ...)\n");

@@ -33,13 +33,13 @@ This class handles GUI icons.
 #include "TGPicture.h"
 #include "TSystem.h"
 #include "TImage.h"
+#include "TASUtils.h"
 #include "TVirtualDragManager.h"
 #include "TVirtualX.h"
 
 #include <iostream>
 
 
-ClassImp(TGIcon);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create icon.
@@ -58,7 +58,7 @@ TGIcon::TGIcon(const TGWindow *p, const char *image) : TGFrame(p, 1, 1)
    fImage = TImage::Open(path);
    if (fImage) {
       fPic = fClient->GetPicturePool()->GetPicture(gSystem->BaseName(path),
-                                   fImage->GetPixmap(), fImage->GetMask());
+                                   TASUtils::GetPixmap(fImage), TASUtils::GetMask(fImage));
       TGFrame::Resize(fImage->GetWidth(), fImage->GetHeight());
    }
    SetWindowName();
@@ -155,8 +155,8 @@ void TGIcon::Resize(UInt_t w, UInt_t h)
                    (GetOptions() & kDoubleBorder);
 
    fImage->Scale(w - 2*border, h - 2*border);
-   fPic = fClient->GetPicturePool()->GetPicture(fImage->GetName(),
-                                                fImage->GetPixmap(), fImage->GetMask());
+   fPic =
+      fClient->GetPicturePool()->GetPicture(fImage->GetName(), TASUtils::GetPixmap(fImage), TASUtils::GetMask(fImage));
    DoRedraw();
 }
 
@@ -178,10 +178,9 @@ void TGIcon::Reset()
 
    TString name = fImage->GetName();
    name.Chop();
-   char *path = gSystem->ConcatFileName(fPath.Data(), name.Data());
+   TString temp = name;
+   const char *path = gSystem->PrependPathName(fPath.Data(), temp);
    SetImage(path);
-
-   delete [] path;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

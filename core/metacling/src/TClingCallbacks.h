@@ -46,6 +46,7 @@ private:
    bool fIsAutoLoading = false;
    bool fIsAutoLoadingRecursively = false;
    bool fIsAutoParsingSuspended = false;
+   bool fIsAutoLoadingForJITSymbols = false;
    bool fIsCodeGening = false;
    bool fIsLoadingModule = false;
    llvm::DenseMap<llvm::StringRef, clang::DeclarationName> m_LoadedModuleFiles;
@@ -63,13 +64,19 @@ public:
    void SetAutoParsingSuspended(bool val = true) { fIsAutoParsingSuspended = val; }
    bool IsAutoParsingSuspended() { return fIsAutoParsingSuspended; }
 
+   // Whether the JIT is allowed to autoload a library to resolve a symbol it
+   // genuinely needs to link and run emitted code, even while class/dictionary
+   // autoloading is suspended (as TCling::Declare does while parsing). See #16601.
+   void SetAutoLoadingForJITSymbols(bool val = true) { fIsAutoLoadingForJITSymbols = val; }
+   bool IsAutoLoadingForJITSymbols() const { return fIsAutoLoadingForJITSymbols; }
+
    bool LibraryLoadingFailed(const std::string &, const std::string &, bool, bool) override;
 
    void InclusionDirective(clang::SourceLocation /*HashLoc*/, const clang::Token & /*IncludeTok*/,
                            llvm::StringRef FileName, bool /*IsAngled*/, clang::CharSourceRange /*FilenameRange*/,
                            clang::OptionalFileEntryRef /*File*/, llvm::StringRef /*SearchPath*/,
                            llvm::StringRef /*RelativePath*/, const clang::Module * /*Imported*/,
-                           clang::SrcMgr::CharacteristicKind /*FileType*/) override;
+                           bool /*ModuleImported*/, clang::SrcMgr::CharacteristicKind /*FileType*/) override;
 
    // Preprocessor callbacks used to handle special cases like for example:
    // #include "myMacro.C+"

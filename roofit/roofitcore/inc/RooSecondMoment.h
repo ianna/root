@@ -32,7 +32,7 @@ public:
   RooSecondMoment(const char *name, const char *title, RooAbsReal& func, RooRealVar& x, const RooArgSet& nset, bool central=false, bool takeRoot=false, bool intNSet=false) ;
 
   RooSecondMoment(const RooSecondMoment& other, const char *name = nullptr);
-  TObject* clone(const char* newname) const override { return new RooSecondMoment(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooSecondMoment(*this, newname); }
 
   const RooAbsReal& xF() { return _xf.arg() ; }
   const RooAbsReal& ixF() { return _ixf.arg() ; }
@@ -43,7 +43,7 @@ protected:
   RooRealProxy _xf ;                     ///< (X-offset)*F
   RooRealProxy _ixf ;                    ///< Int((X-offset)*F(X))dx ;
   RooRealProxy _if ;                     ///< Int(F(x))dx ;
-  double _xfOffset ;                   ///< offset
+  double _xfOffset = 0.0;                ///< offset
   double evaluate() const override;
 
   ClassDefOverride(RooSecondMoment,1) // Representation of moment in a RooAbsReal in a given RooRealVar

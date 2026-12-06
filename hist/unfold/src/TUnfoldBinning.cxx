@@ -120,7 +120,6 @@ binned multidimensional histograms.
 
 using std::ostream;
 
-ClassImp(TUnfoldBinning)
 
 ////////////////////////////////////////////////////////////////////////
 TUnfoldBinning::~TUnfoldBinning(void)
@@ -1002,7 +1001,7 @@ Int_t TUnfoldBinning::GetTHxxBinningSingleNode
 }
 
 ////////////////////////////////////////////////////////////////////////
-/// calculate number of bins required to store this binning with teh
+/// calculate number of bins required to store this binning with the
 /// given axisSteering
 ///
 /// \param[in] axisSteering see method CreateHistogram()
@@ -2133,4 +2132,3 @@ void TUnfoldBinning::DecodeAxisSteering
      }
   }
 }
-

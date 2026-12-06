@@ -78,8 +78,8 @@ protected:
    struct IOPos {
       IOPos(Long64_t pos, Int_t len) : fPos(pos), fLen(len) {}
 
-      Long64_t fPos{0}; //! Position in file of cache entry.
-      Int_t fLen{0};    //! Length of cache entry.
+      Long64_t fPos{0}; ///<! Position in file of cache entry.
+      Int_t fLen{0};    ///<! Length of cache entry.
    };
 
    struct MissCache {
@@ -127,7 +127,7 @@ private:
 public:
 
    TTreeCache();
-   TTreeCache(TTree *tree, Int_t buffersize=0);
+   TTreeCache(TTree *tree, Int_t bufsize=0);
    ~TTreeCache() override;
    Int_t                AddBranch(TBranch *b, bool subgbranches = false) override;
    Int_t                AddBranch(const char *branch, bool subbranches = false) override;

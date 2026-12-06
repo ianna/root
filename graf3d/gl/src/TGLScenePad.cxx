@@ -36,6 +36,8 @@
 #include "TMath.h"
 
 #include "TGLPlot3D.h"
+#define ROOT_CsgOps_cxx
+#include "CsgOps.h"
 
 
 /** \class TGLScenePad
@@ -44,7 +46,6 @@ Implements VirtualViewer3D interface and fills the base-class
 visualization structures from pad contents.
 */
 
-ClassImp(TGLScenePad);
 
 ////////////////////////////////////////////////////////////////////////////////
 

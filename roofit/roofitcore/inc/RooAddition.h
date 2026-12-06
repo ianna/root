@@ -32,7 +32,7 @@ public:
   RooAddition(const char *name, const char *title, const RooArgList& sumSet1, const RooArgList& sumSet2);
 
   RooAddition(const RooAddition& other, const char* name = nullptr);
-  TObject* clone(const char* newname) const override { return new RooAddition(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooAddition(*this, newname); }
 
   double defaultErrorLevel() const override ;
 
@@ -45,7 +45,7 @@ public:
       // Force RooRealIntegral to offer all observables for internal integration
       return true ;
   }
-  Int_t getAnalyticalIntegral(RooArgSet& allVars, RooArgSet& numVars, const char* rangeName=nullptr) const override;
+  Int_t getAnalyticalIntegral(RooArgSet &allVars, RooArgSet &analVars, const char *rangeName = nullptr) const override;
   double analyticalIntegral(Int_t code, const char* rangeName=nullptr) const override ;
 
   bool setData(RooAbsData& data, bool cloneData=true) override ;

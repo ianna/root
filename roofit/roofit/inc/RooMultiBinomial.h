@@ -29,7 +29,7 @@ class RooMultiBinomial : public RooAbsReal {
 
   RooMultiBinomial(const char *name, const char *title, const RooArgList& effFuncList, const RooArgList& catList, bool ignoreNonVisible);
   RooMultiBinomial(const RooMultiBinomial& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooMultiBinomial(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooMultiBinomial(*this,newname); }
 
  protected:
 
@@ -40,7 +40,7 @@ class RooMultiBinomial : public RooAbsReal {
 
   RooListProxy _catList ; // Accept/reject categories
   RooListProxy _effFuncList ; // Efficiency functions per category
-  bool _ignoreNonVisible ; // Ignore combination of only rejects (since invisible)
+  bool _ignoreNonVisible = false; // Ignore combination of only rejects (since invisible)
 
   ClassDefOverride(RooMultiBinomial,1) // Simultaneous pdf of N Binomial distributions with associated efficiency functions
   };

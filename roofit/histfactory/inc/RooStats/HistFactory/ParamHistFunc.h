@@ -29,7 +29,7 @@ public:
   ParamHistFunc(const char *name, const char *title, const RooArgList& vars, const RooArgList& paramSet, const TH1* hist );
 
   ParamHistFunc(const ParamHistFunc& other, const char *name = nullptr);
-  TObject* clone(const char* newname) const override { return new ParamHistFunc(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new ParamHistFunc(*this, newname); }
 
   const RooArgList& paramList() const { return _paramSet ; }
 
@@ -41,14 +41,14 @@ public:
   void setShape(TH1* shape);
 
   RooAbsReal& getParameter() const ;
-  RooAbsReal& getParameter( Int_t masterIdx ) const ;
+  RooAbsReal &getParameter(Int_t index) const;
 
   const RooArgSet* get(Int_t masterIdx) const { return _dataSet.get( masterIdx ) ; }
   const RooArgSet* get(const RooArgSet& coord) const { return _dataSet.get( coord ) ; }
 
   RooDataHist const& dataHist() const { return _dataSet; }
 
-  double binVolume() const { return _dataSet.binVolume(); }
+  double binVolume(std::size_t i) const { return _dataSet.binVolume(i); }
 
   bool forceAnalyticalInt(const RooAbsArg&) const override { return true ; }
 
@@ -97,8 +97,8 @@ protected:
     int yz = 0;
     int xyz = 0;
   };
-  mutable NumBins _numBinsPerDim; //!
-  mutable RooDataHist _dataSet;
+  mutable NumBins _numBinsPerDim; ///<!
+  RooDataHist _dataSet;
 
   Int_t getCurrentBin() const;
   Int_t addParamSet( const RooArgList& params );

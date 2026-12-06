@@ -33,7 +33,7 @@ public:
   }
   RooConvCoefVar(const char *name, const char *title, const RooAbsAnaConvPdf& input, Int_t coefIdx, const RooArgSet* varList=nullptr) ;
   RooConvCoefVar(const RooConvCoefVar& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooConvCoefVar(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooConvCoefVar(*this,newname); }
 
   double getValV(const RooArgSet* nset=nullptr) const override ;
 
@@ -45,7 +45,7 @@ protected:
 
   RooSetProxy  _varSet ;  ///< Not used anymore?
   RooRealProxy _convPdf ; ///< RooAbsAnaConv object implementing our coefficient
-  Int_t    _coefIdx  ;    ///< Index code of the coefficient
+  Int_t _coefIdx = 0;     ///< Index code of the coefficient
 
   ClassDefOverride(RooConvCoefVar,1) // Auxiliary class representing the coefficient of a RooAbsAnaConvPdf as a RooAbsReal
 };

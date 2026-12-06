@@ -26,23 +26,19 @@ required, use TTimeStamp.
 
 #include <ROOT/RConfig.hxx>
 
-#include <ctime>
-
 #ifdef WIN32
 #include "Windows4Root.h"
-#include <string.h>
 #endif
 
 #include "TBuffer.h"
-#include "Strlen.h"
-#include "snprintf.h"
 #include "TDatime.h"
 #include "TError.h"
 #include "Bytes.h"
 #include "TString.h"
 
-
-ClassImp(TDatime);
+#include <cstdio>
+#include <cstring>
+#include <ctime>
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a TDatime and set it to the current time.

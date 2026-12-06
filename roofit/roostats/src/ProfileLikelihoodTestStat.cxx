@@ -43,6 +43,36 @@ bool RooStats::ProfileLikelihoodTestStat::fgAlwaysReuseNll = true ;
 
 void RooStats::ProfileLikelihoodTestStat::SetAlwaysReuseNLL(bool flag) { fgAlwaysReuseNll = flag ; }
 
+/// Check if there are non-const parameters so it is worth to do the minimization.
+bool RooStats::ProfileLikelihoodTestStat::minimizationNeeded(RooArgSet allParams) const
+{
+   allParams.removeConstantParameters();
+
+   return !allParams.empty();
+}
+
+std::pair<double, int> RooStats::ProfileLikelihoodTestStat::minimizeNLL(std::string const &prefix)
+{
+   // minimize and count eval errors
+   fNll->clearEvalErrorLog();
+   std::unique_ptr<RooFitResult> result{GetMinNLL()};
+   if (!result) {
+      // this should not really happen
+      throw std::runtime_error("ProfileLikelihoodTestStat: minimization unexpectedly failed!");
+   }
+   double minNll = result->minNll();
+   double status = result->status();
+
+   // save this snapshot
+   if (fDetailedOutputEnabled) {
+      std::unique_ptr<RooArgSet> detOutput{
+         DetailedOutputAggregator::GetAsArgSet(result.get(), prefix, fDetailedOutputWithErrorsAndPulls)};
+      fDetailedOutput->addOwned(*detOutput);
+   }
+
+   return {minNll, status};
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 /// internal function to evaluate test statistics
 /// can do depending on type:
@@ -66,7 +96,7 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
        if (firstPOI) initial_mu_value = firstPOI->getVal();
        //paramsOfInterest.getRealValue(firstPOI->GetName());
        if (fPrintLevel > 1) {
-            std::cout << "POIs: " << std::endl;
+            oocoutI(nullptr,Eval) << "POIs: " << std::endl;
             paramsOfInterest.Print("v");
        }
 
@@ -86,21 +116,21 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
                                  RooFit::GlobalObservables(fGlobalObs), RooFit::ConditionalObservables(fConditionalObs), RooFit::Offset(fLOffset))};
 
           if (fPrintLevel > 0) {
-             std::cout << "ProfileLikelihoodTestStat::Evaluate - Use Offset mode \""
-                 << fLOffset << "\" in creating NLL" << std::endl;
+             oocoutI(nullptr,Eval) << "ProfileLikelihoodTestStat::Evaluate - Use Offset mode \""
+                         << fLOffset << "\" in creating NLL" << std::endl;
           }
 
           created = true ;
-          if (fPrintLevel > 1) std::cout << "creating NLL " << &*fNll << " with data = " << &data << std::endl ;
+          if (fPrintLevel > 1) oocoutI(nullptr,Eval) << "creating NLL " << &*fNll << " with data = " << &data << std::endl ;
        }
        if (reuse && !created) {
-         if (fPrintLevel > 1) std::cout << "reusing NLL " << &*fNll << " new data = " << &data << std::endl ;
+         if (fPrintLevel > 1) oocoutI(nullptr,Eval) << "reusing NLL " << &*fNll << " new data = " << &data << std::endl ;
          fNll->setData(data,false) ;
        }
        // print data in case of number counting (simple data sets)
        if (fPrintLevel > 1 && data.numEntries() == 1) {
-          std::cout << "Data set used is:  ";
-          RooStats::PrintListContent(*data.get(0), std::cout);
+          oocoutI(nullptr,Eval) << "Data set used is:  ";
+          RooStats::PrintListContent(*data.get(0), ooccoutI(nullptr,Eval));
        }
 
 
@@ -127,29 +157,16 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
        double uncondML = 0;
        double fit_favored_mu = 0;
        int statusD = 0;
-       RooArgSet * detOutput = nullptr;
        if (type != 2) {
-          // minimize and count eval errors
-          fNll->clearEvalErrorLog();
-          if (fPrintLevel>1) std::cout << "Do unconditional fit" << std::endl;
-          std::unique_ptr<RooFitResult> result{GetMinNLL()};
-          if (result) {
-             uncondML = result->minNll();
-             statusD = result->status();
-
-             // get best fit value for one-sided interval
-             if (firstPOI) fit_favored_mu = attachedSet->getRealValue(firstPOI->GetName()) ;
-
-             // save this snapshot
-             if( fDetailedOutputEnabled ) {
-                detOutput = DetailedOutputAggregator::GetAsArgSet(result.get(), "fitUncond_", fDetailedOutputWithErrorsAndPulls);
-                fDetailedOutput->addOwned(*detOutput);
-                delete detOutput;
-             }
+          if (!minimizationNeeded(*attachedSet)) {
+             uncondML = fNll->getVal();
+          } else {
+             if (fPrintLevel>1) oocoutI(nullptr,Eval) << "Do unconditional fit" << std::endl;
+             std::tie(uncondML, statusD) = minimizeNLL("fitUncond_");
           }
-          else {
-             return TMath::SignalingNaN();   // this should not really happen
-          }
+
+          // get best fit value for one-sided interval
+          if (firstPOI) fit_favored_mu = attachedSet->getRealValue(firstPOI->GetName()) ;
        }
        tsw.Stop();
        double fitTime1  = tsw.CpuTime();
@@ -172,7 +189,7 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
 
        if (doConditionalFit) {
 
-          if (fPrintLevel>1) std::cout << "Do conditional fit " << std::endl;
+          if (fPrintLevel>1) oocoutI(nullptr,Eval) << "Do conditional fit " << std::endl;
 
 
           //       std::cout <<" reestablish snapshot"<< std::endl;
@@ -186,33 +203,16 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
           }
 
 
-          // check if there are non-const parameters so it is worth to do the minimization
-          RooArgSet allParams(*attachedSet);
-          RooStats::RemoveConstantParameters(&allParams);
-
           // in case no nuisance parameters are present
           // no need to minimize just evaluate the nll
-          if (allParams.empty() ) {
+          if (!minimizationNeeded(*attachedSet)) {
              // be sure to evaluate with offsets
              if (fLOffset == "initial") RooAbsReal::setHideOffset(false);
              condML = fNll->getVal();
              if (fLOffset == "initial") RooAbsReal::setHideOffset(true);
           }
           else {
-            fNll->clearEvalErrorLog();
-            std::unique_ptr<RooFitResult> result{GetMinNLL()};
-            if (result) {
-               condML = result->minNll();
-               statusN = result->status();
-               if( fDetailedOutputEnabled ) {
-                  detOutput = DetailedOutputAggregator::GetAsArgSet(result.get(), "fitCond_", fDetailedOutputWithErrorsAndPulls);
-                  fDetailedOutput->addOwned(*detOutput);
-                  delete detOutput;
-               }
-            }
-            else {
-               return TMath::SignalingNaN();   // this should not really happen
-            }
+            std::tie(condML, statusN) = minimizeNLL("fitCond_");
           }
 
        }
@@ -242,7 +242,7 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
 
          if (fSigned) {
             if (pll<0.0) {
-               if (fPrintLevel > 0) std::cout << "pll is negative - setting it to zero " << std::endl;
+               if (fPrintLevel > 0) oocoutW(nullptr,Eval) << "pll is negative - setting it to zero " << std::endl;
                pll = 0.0;   // bad fit
             }
            if (fLimitType==oneSidedDiscovery ? (fit_favored_mu < initial_mu_value)
@@ -252,15 +252,15 @@ double RooStats::ProfileLikelihoodTestStat::EvaluateProfileLikelihood(int type, 
        }
 
        if (fPrintLevel > 0) {
-          std::cout << "EvaluateProfileLikelihood - ";
+          oocoutP(nullptr,Eval) << "EvaluateProfileLikelihood - ";
           if (type <= 1)
-             std::cout << "mu hat = " << fit_favored_mu  <<  ", uncond ML = " << uncondML;
+             ooccoutP(nullptr,Eval) << "mu hat = " << fit_favored_mu  <<  ", uncond ML = " << uncondML;
           if (type != 1)
-             std::cout << ", cond ML = " << condML;
+             ooccoutP(nullptr,Eval) << ", cond ML = " << condML;
           if (type == 0)
-             std::cout << " pll = " << pll;
-          std::cout << " time (create/fit1/2) " << createTime << " , " << fitTime1 << " , " << fitTime2
-                    << std::endl;
+             ooccoutP(nullptr,Eval) << " pll = " << pll;
+          ooccoutP(nullptr,Eval) << " time (create/fit1/2) " << createTime << " , " << fitTime1 << " , " << fitTime2
+                                 << std::endl;
        }
 
 
@@ -297,36 +297,34 @@ std::unique_ptr<RooFitResult> RooStats::ProfileLikelihoodTestStat::GetMinNLL() {
    int level = (fPrintLevel == 0) ? -1 : fPrintLevel -2;
    minim.setPrintLevel(level);
    minim.setEps(fTolerance);
-   // this causes a memory leak
-   minim.optimizeConst(2);
    TString minimizer = fMinimizer;
    TString algorithm = ROOT::Math::MinimizerOptions::DefaultMinimizerAlgo();
    if (algorithm == "Migrad") algorithm = "Minimize"; // prefer to use Minimize instead of Migrad
    int status;
+   auto &msg = RooMsgService::instance();
    for (int tries = 1, maxtries = 4; tries <= maxtries; ++tries) {
       status = minim.minimize(minimizer,algorithm);
       if (status%1000 == 0) {  // ignore errors from Improve
          break;
       } else if (tries < maxtries) {
-         std::cout << "    ----> Doing a re-scan first" << std::endl;
+	msg.log(nullptr, RooFit::DEBUG, RooFit::Minimization) << " ----> Doing a re-scan first\n";
          minim.minimize(minimizer,"Scan");
          if (tries == 2) {
             if (fStrategy == 0 ) {
-               std::cout << "    ----> trying with strategy = 1" << std::endl;
-               minim.setStrategy(1);
-            }
-            else
+	      msg.log(nullptr, RooFit::DEBUG, RooFit::Minimization) << "    ----> trying with strategy = 1\n";
+	      minim.setStrategy(1);
+            } else {
                tries++; // skip this trial if strategy is already 1
+            }
          }
          if (tries == 3) {
-            std::cout << "    ----> trying with improve" << std::endl;
-            minimizer = "Minuit";
-            algorithm = "migradimproved";
+	   msg.log(nullptr, RooFit::DEBUG, RooFit::Minimization) << "    ----> trying with improve\n";
+	   minimizer = "Minuit";
+	   algorithm = "migradimproved";
          }
       }
    }
 
    //how to get cov quality faster?
    return std::unique_ptr<RooFitResult>{minim.save()};
-   //minim.optimizeConst(false);
 }

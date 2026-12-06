@@ -23,9 +23,11 @@ A probability density function sampled from a
 multidimensional histogram. The histogram distribution is explicitly
 normalized by RooHistPdf and can have an arbitrary number of real or
 discrete dimensions.
-**/
 
-#include "Riostream.h"
+A p.d.f. cannot be negative. If the input histogram contains bins with
+negative content, the bin contents are clipped to zero and the bin errors are kept the same.
+The input histogram is not modified.
+**/
 
 #include "RooCategory.h"
 #include "RooCurve.h"
@@ -35,27 +37,28 @@ discrete dimensions.
 #include "RooHistPdf.h"
 #include "RooMsgService.h"
 #include "RooRealVar.h"
-#include "RooUniformBinning.h"
 #include "RooWorkspace.h"
 
 #include "TError.h"
 #include "TBuffer.h"
 
-
-
+#include <algorithm>
+#include <cmath>
+#include <ostream>
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor from a RooDataHist. RooDataHist dimensions
 /// can be either real or discrete. See RooDataHist::RooDataHist for details on the binning.
 /// RooHistPdf neither owns or clone 'dhist' and the user must ensure the input histogram exists
 /// for the entire life span of this PDF.
+/// The only exception is a 'dhist' that contains bins with negative content: those are set to
+/// zero in an internally-owned clone that is used instead (see clampNegativeBins()).
 
 RooHistPdf::RooHistPdf(const char *name, const char *title, const RooArgSet& vars,
              const RooDataHist& dhist, Int_t intOrder) :
   RooAbsPdf(name,title),
   _pdfObsList("pdfObs","List of p.d.f. observables",this),
   _dataHist(const_cast<RooDataHist*>(&dhist)),
-  _codeReg(10),
   _intOrder(intOrder)
 {
   _histObsList.addClone(vars) ;
@@ -87,6 +90,7 @@ RooHistPdf::RooHistPdf(const char *name, const char *title, const RooArgSet& var
     }
   }
 
+  clampNegativeBins();
 }
 
 
@@ -104,7 +108,6 @@ RooHistPdf::RooHistPdf(const char *name, const char *title, const RooArgList& pd
   RooAbsPdf(name,title),
   _pdfObsList("pdfObs","List of p.d.f. observables",this),
   _dataHist(const_cast<RooDataHist*>(&dhist)),
-  _codeReg(10),
   _intOrder(intOrder)
 {
   _histObsList.addClone(histObs) ;
@@ -141,6 +144,8 @@ RooHistPdf::RooHistPdf(const char *name, const char *title, const RooArgList& pd
       (static_cast<RooRealVar*>(hobs))->setRange(dhreal->getMin(),dhreal->getMax()) ;
     }
   }
+
+  clampNegativeBins();
 }
 
 RooHistPdf::RooHistPdf(const char *name, const char *title, const RooArgSet &vars, std::unique_ptr<RooDataHist> dhist,
@@ -164,7 +169,6 @@ RooHistPdf::RooHistPdf(const RooHistPdf& other, const char* name) :
   RooAbsPdf(other,name),
   _pdfObsList("pdfObs",this,other._pdfObsList),
   _dataHist(other._dataHist),
-  _codeReg(other._codeReg),
   _intOrder(other._intOrder),
   _cdfBoundaries(other._cdfBoundaries),
   _totVolume(other._totVolume),
@@ -173,11 +177,55 @@ RooHistPdf::RooHistPdf(const RooHistPdf& other, const char* name) :
   _histObsList.addClone(other._histObsList) ;
 }
 
-RooDataHist* RooHistPdf::cloneAndOwnDataHist(const char* newname) {
-   if (_ownedDataHist) return _ownedDataHist.get();
-   _ownedDataHist.reset(static_cast<RooDataHist*>(_dataHist->Clone(newname)));
-   _dataHist = _ownedDataHist.get();
-   return _dataHist;
+void RooHistPdf::clampNegativeBins()
+{
+   const std::size_t nBins = _dataHist->numEntries();
+
+   std::size_t nNegative = 0;
+   double sumNegative = 0.;
+   for (std::size_t i = 0; i < nBins; ++i) {
+      if (_dataHist->weight(i) < 0.) {
+         ++nNegative;
+         sumNegative += _dataHist->weight(i);
+      }
+   }
+   if (nNegative == 0) {
+      return;
+   }
+
+   coutW(InputArguments) << "RooHistPdf::ctor(" << GetName() << ") WARNING: input histogram \"" << _dataHist->GetName()
+                         << "\" contains " << nNegative
+                         << " bins with negative content (sum of negative contents: " << sumNegative
+                         << "). A p.d.f. cannot be negative, so these bins contents are clipped to zero while "
+                            "preserving the error. The input "
+                            "histogram is not modified. To avoid this message, remove the negative bin contents "
+                            "before constructing the RooHistPdf."
+                         << std::endl;
+
+   // We'll mutate the content of the RooDataHist, so we have to create an
+   // internal clone to avoid impacting other places that use the RooDataHist
+   if (!_ownedDataHist) {
+      _ownedDataHist.reset(static_cast<RooDataHist *>(_dataHist->Clone()));
+      _dataHist = _ownedDataHist.get();
+   }
+
+   const bool hasSumW2 = _dataHist->sumW2Array() != nullptr;
+   for (std::size_t i = 0; i < nBins; ++i) {
+      if (_dataHist->weight(i) < 0.) {
+         // Keep the original bin error: clamping the content is a
+         // normalization-consistency measure, not a statement that the bin is
+         // now known exactly. The error still quantifies the statistical
+         // uncertainty of the original bin content estimate (e.g. whether the
+         // negative content is compatible with a fluctuation around zero),
+         // and setting it to zero would introduce undercoverage, which is
+         // always undesired. It would also irreversibly discard information
+         // for anyone retrieving the histogram via dataHist(), including any
+         // future per-bin MC-stat treatment, where a zero error would wrongly
+         // fix the bin at exactly zero.
+         const double wgtErr = hasSumW2 ? std::sqrt(std::max(_dataHist->weightSquared(i), 0.)) : 0.;
+         _dataHist->set(i, 0., wgtErr);
+      }
+   }
 }
 
 void RooHistPdf::doEval(RooFit::EvalContext &ctx) const
@@ -192,6 +240,9 @@ void RooHistPdf::doEval(RooFit::EvalContext &ctx) const
 
    auto xVals = ctx.at(_pdfObsList[0]);
    _dataHist->weights(output.data(), xVals, _intOrder, true, _cdfBoundaries);
+   for (auto &ret : output) {
+      ret = std::max(ret, 0.0);
+   }
 }
 
 
@@ -297,6 +348,7 @@ Int_t RooHistPdf::getAnalyticalIntegral(RooArgSet& allVars,
 
   Int_t code = 0;
   Int_t frcode = 0;
+  bool directSubRange = false;
   for (unsigned int n=0; n < pdfObsList.size() && n < histObsList.size(); ++n) {
     const auto pa = pdfObsList[n];
     const auto ha = histObsList[n];
@@ -306,6 +358,9 @@ Int_t RooHistPdf::getAnalyticalIntegral(RooArgSet& allVars,
       analVars.add(*pa);
       if (fullRange(*pa, *ha, rangeName)) {
         frcode |= 2 << n;
+      } else if (pa->isFundamental()) {
+        // Sub-range integral over the histogram observable itself (no transform).
+        directSubRange = true;
       }
     }
   }
@@ -316,10 +371,12 @@ Int_t RooHistPdf::getAnalyticalIntegral(RooArgSet& allVars,
     code |= 1;
   }
 
-  // Disable partial analytical integrals if interpolation is used, and we
-  // integrate over sub-ranges, but leave them enabled when we integrate over
-  // the full range of one or several variables
-  if (intOrder > 1 && !(code & 1)) {
+  // the full range. For interpolated histograms (intOrder > 0), fall back to
+  // numerical integration over a direct sub-range of the histogram observable.
+  // A derived (non-fundamental) observable, such as a linear transform used to
+  // renormalize the components of a RooMomentMorphFuncND, keeps the analytical
+  // path it relies on.
+  if (intOrder > 0 && directSubRange) {
     analVars.removeAll();
     return 0;
   }
@@ -413,6 +470,112 @@ bool RooHistPdf::forceAnalyticalInt(const RooAbsArg& dep) const
    return forceAnalyticalInt(_pdfObsList, dep);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Return the histogram bin boundaries mapped to the coordinates of the plot
+/// observable `obs`. This handles the case where the p.d.f. observable is a
+/// transformation of the plot observable (for example a shift like
+/// `x_shifted = x - shift`), so that the returned boundaries are the positions
+/// of the histogram bin edges as they appear when the p.d.f. is plotted as a
+/// function of `obs`.
+///
+/// Returns an empty vector if no corresponding histogram observable can be
+/// located, or if a non-invertible transformation is detected.
+
+std::vector<double> RooHistPdf::histogramBoundariesInPlotObs(RooDataHist const &dataHist, RooArgSet const &pdfObsList,
+                                                             RooArgSet const &histObsList, RooAbsRealLValue &obs,
+                                                             double xlo, double xhi)
+{
+   std::vector<double> result;
+
+   // The histogram observable for `obs` belongs to the p.d.f. observable with
+   // the same name, or else to the first one that is a function of `obs`.
+   RooAbsArg *histObs = nullptr;
+   RooAbsArg *pdfObs = nullptr;
+   bool useTransform = false;
+   for (unsigned int i = 0; i < pdfObsList.size(); ++i) {
+      if (std::string(obs.GetName()) == pdfObsList[i]->GetName()) {
+         histObs = histObsList[i];
+         break;
+      }
+   }
+   if (!histObs) {
+      for (unsigned int i = 0; i < pdfObsList.size(); ++i) {
+         auto *po = dynamic_cast<RooAbsReal *>(pdfObsList[i]);
+         if (po && po->dependsOn(obs)) {
+            histObs = histObsList[i];
+            pdfObs = pdfObsList[i];
+            useTransform = true;
+            break;
+         }
+      }
+   }
+   if (!histObs) {
+      return result;
+   }
+
+   auto *lval = dynamic_cast<RooAbsLValue *>(dataHist.get()->find(histObs->GetName()));
+   if (!lval) {
+      return result;
+   }
+
+   const RooAbsBinning *binning = lval->getBinningPtr(nullptr);
+   const int nBoundaries = binning->numBoundaries();
+   const double *rawBoundaries = binning->array();
+
+   if (!useTransform) {
+      result.assign(rawBoundaries, rawBoundaries + nBoundaries);
+      return result;
+   }
+
+   // Invert `pdfObs = T(obs)` with a linear approximation of `T` on the plot
+   // range, which is exact for linear transformations. Inverting with the
+   // setVal() of an l-value like RooLinearVar would throw for boundaries that
+   // map outside the range of `obs`.
+   auto *pdfObsReal = static_cast<RooAbsReal *>(pdfObs);
+   const double probeLo = std::max(xlo, obs.getMin());
+   const double probeHi = std::min(xhi, obs.getMax());
+   if (probeHi > probeLo) {
+      // Restore `obs` with assign(), because setVal() throws if an outer
+      // integral has set it outside of its default range.
+      RooArgSet obsLeaves;
+      obs.leafNodeServerList(&obsLeaves);
+      RooArgSet obsSaved;
+      obsLeaves.snapshot(obsSaved, false);
+      auto evalAt = [&](double val) {
+         obs.setVal(val);
+         return pdfObsReal->getVal();
+      };
+      const double probeMid = 0.5 * (probeLo + probeHi);
+      const double plo = evalAt(probeLo);
+      const double phi = evalAt(probeHi);
+      const double pmid = evalAt(probeMid);
+      obsLeaves.assign(obsSaved);
+      const double slope = (phi - plo) / (probeHi - probeLo);
+
+      // The midpoint reveals non-linear transformations.
+      const double pmidLinear = plo + slope * (probeMid - probeLo);
+      const double scale = std::max(std::abs(plo), std::abs(phi));
+      if (std::abs(pmid - pmidLinear) > 1e-7 * (scale > 0.0 ? scale : 1.0)) {
+         oocoutW(nullptr, Plotting)
+            << "RooHistPdf::histogramBoundariesInPlotObs: the histogram observable '" << pdfObsReal->GetName()
+            << "' appears to be a non-linear transformation of the plot observable '" << obs.GetName()
+            << "'. The bin boundaries used for plotting and integration are approximated assuming a linear "
+               "relation and may be placed incorrectly."
+            << std::endl;
+      }
+
+      if (slope != 0.0) {
+         result.reserve(nBoundaries);
+         for (int i = 0; i < nBoundaries; ++i) {
+            result.push_back(probeLo + (rawBoundaries[i] - plo) / slope);
+         }
+      }
+   }
+
+   // The transformation may reverse the order (negative slope).
+   std::sort(result.begin(), result.end());
+   return result;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Return sampling hint for making curves of (projections) of this function
@@ -438,40 +601,19 @@ std::list<double>* RooHistPdf::plotSamplingHint(RooDataHist const& dataHist,
     return nullptr;
   }
 
-  // Check that observable is in dataset, if not no hint is generated
-  RooAbsArg* dhObs = nullptr;
-  for (unsigned int i=0; i < pdfObsList.size(); ++i) {
-    RooAbsArg* histObs = histObsList[i];
-    RooAbsArg* pdfObs = pdfObsList[i];
-    if (std::string(obs.GetName())==pdfObs->GetName()) {
-      dhObs = dataHist.get()->find(histObs->GetName()) ;
-      break;
-    }
+  const std::vector<double> boundaries = histogramBoundariesInPlotObs(dataHist, pdfObsList, histObsList, obs, xlo, xhi);
+  if (boundaries.empty()) {
+     return nullptr;
   }
-
-  if (!dhObs) {
-    return nullptr;
-  }
-  RooAbsLValue* lval = dynamic_cast<RooAbsLValue*>(dhObs) ;
-  if (!lval) {
-    return nullptr;
-  }
-
-  // Retrieve position of all bin boundaries
-
-  const RooAbsBinning* binning = lval->getBinningPtr(nullptr);
-  std::span<const double> boundaries{binning->array(), static_cast<std::size_t>(binning->numBoundaries())};
 
   // Use the helper function from RooCurve to make sure to get sampling hints
   // that work with the RooFitPlotting.
   return RooCurve::plotSamplingHintForBinBoundaries(boundaries, xlo, xhi);
 }
 
-
 ////////////////////////////////////////////////////////////////////////////////
-/// Return sampling hint for making curves of (projections) of this function
-/// as the recursive division strategy of RooCurve cannot deal efficiently
-/// with the vertical lines that occur in a non-interpolated histogram
+/// Return the histogram bin boundaries in the plot-observable coordinate,
+/// used for example by the RooBinIntegrator and the binned likelihood.
 
 std::list<double>* RooHistPdf::binBoundaries(RooAbsRealLValue& obs, double xlo, double xhi) const
 {
@@ -480,27 +622,20 @@ std::list<double>* RooHistPdf::binBoundaries(RooAbsRealLValue& obs, double xlo, 
     return nullptr;
   }
 
-  // Check that observable is in dataset, if not no hint is generated
-  RooAbsLValue* lvarg = dynamic_cast<RooAbsLValue*>(_dataHist->get()->find(obs.GetName())) ;
-  if (!lvarg) {
-    return nullptr ;
+  const std::vector<double> boundaries =
+     histogramBoundariesInPlotObs(*_dataHist, _pdfObsList, _histObsList, obs, xlo, xhi);
+  if (boundaries.empty()) {
+     return nullptr;
   }
 
-  // Retrieve position of all bin boundaries
-  const RooAbsBinning* binning = lvarg->getBinningPtr(nullptr);
-  double* boundaries = binning->array() ;
-
-  auto hint = new std::list<double> ;
-
-  // Construct array with pairs of points positioned epsilon to the left and
-  // right of the bin boundaries
-  for (Int_t i=0 ; i<binning->numBoundaries() ; i++) {
-    if (boundaries[i]>=xlo && boundaries[i]<=xhi) {
-      hint->push_back(boundaries[i]) ;
-    }
+  auto hint = new std::list<double>;
+  for (double b : boundaries) {
+     if (b >= xlo && b <= xhi) {
+        hint->push_back(b);
+     }
   }
 
-  return hint ;
+  return hint;
 }
 
 
@@ -527,8 +662,7 @@ double RooHistPdf::maxVal(Int_t code) const
 
   double max(-1) ;
   for (Int_t i=0 ; i<_dataHist->numEntries() ; i++) {
-    _dataHist->get(i) ;
-    double wgt = _dataHist->weight() ;
+    double wgt = _dataHist->weight(i) ;
     if (wgt>max) max=wgt ;
   }
 
@@ -545,9 +679,7 @@ bool RooHistPdf::areIdentical(const RooDataHist& dh1, const RooDataHist& dh2)
   if (std::abs(dh1.sumEntries()-dh2.sumEntries())>1e-8) return false ;
   if (dh1.numEntries() != dh2.numEntries()) return false ;
   for (int i=0 ; i < dh1.numEntries() ; i++) {
-    dh1.get(i) ;
-    dh2.get(i) ;
-    if (std::abs(dh1.weight()-dh2.weight())>1e-8) return false ;
+    if (std::abs(dh1.weight(i)-dh2.weight(i))>1e-8) return false ;
   }
   return true ;
 }

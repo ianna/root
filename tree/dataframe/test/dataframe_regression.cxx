@@ -10,6 +10,9 @@
 #include <algorithm>
 
 #include "gtest/gtest.h"
+#include <gmock/gmock.h>
+
+#include <TFile.h>
 
 // Fixture for all tests in this file. If parameter is true, run with implicit MT, else run sequentially
 class RDFRegressionTests : public ::testing::TestWithParam<bool> {
@@ -57,11 +60,6 @@ TEST(RDFRegressionTests, AliasAndSubBranches)
    t.Fill();
    t.Fill();
 
-#ifndef NDEBUG
-   ROOT::TestSupport::CheckDiagsRAII diagRAII{kWarning, "RTreeColumnReader::Get",
-                                              "Branch topbranch.fCoordinates.fX hangs from a non-split branch. A copy "
-                                              "is being performed in order to properly read the content."};
-#endif
    auto df = ROOT::RDataFrame(t).Alias("alias", "topbranch");
    // Here, before the fix for #11207 we transformed `"alias.fCoordinates.fX.size() == 2"` into
    // `[](std::vector<XYZTVector> &var0) { return var0.fCoordinates.fX.size() == 2; }`, which is not valid C++
@@ -77,7 +75,7 @@ TEST_P(RDFRegressionTests, MultipleTriggerRun)
    const auto treeName = "t";
    {
       ROOT::RDataFrame tdf(1);
-      tdf.Define("b1", []() { return 1U; }).Snapshot<unsigned int>(treeName, fileName, {"b1"});
+      tdf.Define("b1", []() { return 1U; }).Snapshot(treeName, fileName, {"b1"});
    }
 
    ROOT::RDataFrame d(treeName, fileName, {"b1"});
@@ -137,20 +135,52 @@ TEST_P(RDFRegressionTests, EmptyTree)
 
 // check that rdfentry_ contains all expected values,
 // also in multi-thread runs over multiple ROOT files
-TEST_P(RDFRegressionTests, UniqueEntryNumbers)
+// check that rdfentry_ contains all expected values,
+// also in multi-thread runs over multiple ROOT files
+TEST_P(RDFRegressionTests, UniqueEntryNumbersTTree)
 {
-   const auto treename = "t";
-   const auto fname = "df_uniqueentrynumbers.root";
-   ROOT::RDataFrame(10).Snapshot<unsigned int>(treename, fname, {"rdfslot_"}); // does not matter what column we write
+   const auto datasetName = "t";
+   const auto fname = "df_uniqueentrynumbers_ttree.root";
+   ROOT::RDF::RSnapshotOptions opts;
+   opts.fOutputFormat = ROOT::RDF::ESnapshotOutputFormat::kTTree;
+   ROOT::RDataFrame(10).Snapshot(datasetName, fname, {"rdfslot_"}, opts); // does not matter what column we write
 
-   ROOT::RDataFrame df(treename, {fname, fname});
+   ROOT::RDataFrame df(datasetName, {fname, fname});
    auto entries = *df.Take<ULong64_t>("rdfentry_");
    std::sort(entries.begin(), entries.end());
    const auto nEntries = entries.size();
    for (auto i = 0u; i < nEntries; ++i)
       EXPECT_EQ(i, entries[i]);
 
-   gSystem->Unlink(fname);
+   std::remove(fname);
+}
+
+TEST_P(RDFRegressionTests, UniqueEntryNumbersEmpty)
+{
+   ROOT::RDataFrame df{20};
+   auto entries = *df.Take<ULong64_t>("rdfentry_");
+   std::sort(entries.begin(), entries.end());
+   const auto nEntries = entries.size();
+   for (auto i = 0u; i < nEntries; ++i)
+      EXPECT_EQ(i, entries[i]);
+}
+
+TEST_P(RDFRegressionTests, UniqueEntryNumbersRNTuple)
+{
+   const auto datasetName = "rnt";
+   const auto fname = "df_uniqueentrynumbers_rntuple.root";
+   ROOT::RDF::RSnapshotOptions opts;
+   opts.fOutputFormat = ROOT::RDF::ESnapshotOutputFormat::kRNTuple;
+   ROOT::RDataFrame(10).Snapshot(datasetName, fname, {"rdfslot_"}, opts); // does not matter what column we write
+
+   ROOT::RDataFrame df(datasetName, {fname, fname});
+   auto entries = *df.Take<ULong64_t>("rdfentry_");
+   std::sort(entries.begin(), entries.end());
+   const auto nEntries = entries.size();
+   for (auto i = 0u; i < nEntries; ++i)
+      EXPECT_EQ(i, entries[i]);
+
+   std::remove(fname);
 }
 
 // ROOT-9731
@@ -181,7 +211,7 @@ TEST_P(RDFRegressionTests, ReadWriteVector3)
    EXPECT_EQ(ha->GetMean(), 4.5);
    EXPECT_EQ(ha->GetMean(), hb->GetMean());
 
-   auto out_df = rdf.Snapshot<TVector3, TVector3>("t", snap_fname, {"a", "b"});
+   auto out_df = rdf.Snapshot("t", snap_fname, {"a", "b"});
 
    auto ha_snap = out_df->Define("aval", "a.X()").Histo1D("aval");
    auto hb_snap = out_df->Define("bval", "b.X()").Histo1D("bval");
@@ -238,7 +268,7 @@ TEST_P(RDFRegressionTests, PolymorphicTBranchObject)
    ASSERT_EQ(rdf.Count().GetValue(), 4ull);
    rdf.Foreach(checkEntries, {"o", "rdfentry_"});
 
-   auto out_df = rdf.Snapshot<TObject>("t", snap_fname, {"o"});
+   auto out_df = rdf.Snapshot("t", snap_fname, {"o"});
    out_df->Foreach(checkEntries, {"o", "rdfentry_"});
 
    TFile f(snap_fname.c_str());
@@ -292,6 +322,8 @@ struct DatasetGuard {
          x = i;
          t.Fill();
       }
+      TNamed o("tnamed","tnamed");
+      o.Write();
       f.Write();
    }
    DatasetGuard(const DatasetGuard &) = delete;
@@ -335,6 +367,21 @@ TEST_P(RDFRegressionTests, EmptyFileList)
       const std::string expected{"RDataFrame: empty list of input files."};
       EXPECT_EQ(e.what(), expected);
    }
+}
+
+TEST_P(RDFRegressionTests, NonExistingDataset)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   DatasetGuard dataset{"events", "NonExistingDataset.root"};
+
+   EXPECT_THAT([&dataset]() { ROOT::RDataFrame df("nonExisting", dataset.fFileName.c_str()); },
+               ThrowsMessage<std::invalid_argument>(
+                  HasSubstr("cannot find dataset \"nonExisting\" in file \"NonExistingDataset.root\"")));
+
+   EXPECT_THAT([&dataset]() { ROOT::RDataFrame df("tnamed", dataset.fFileName.c_str()); },
+               ThrowsMessage<std::invalid_argument>(HasSubstr(
+                  "unsupported data format for dataset \"tnamed\" in file \"NonExistingDataset.root\"")));
 }
 
 // run single-thread tests

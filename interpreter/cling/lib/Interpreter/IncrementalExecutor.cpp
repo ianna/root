@@ -23,6 +23,7 @@
 #include "clang/Frontend/CompilerInstance.h"
 
 #include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
+#include "llvm/ExecutionEngine/Orc/SelfExecutorProcessControl.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -59,11 +60,6 @@ IncrementalExecutor::IncrementalExecutor(clang::DiagnosticsEngine& /*diags*/,
 }
 
 IncrementalExecutor::~IncrementalExecutor() {}
-
-void IncrementalExecutor::registerExternalIncrementalExecutor(
-    IncrementalExecutor& IE) {
-  m_JIT->addGenerator(IE.m_JIT->getGenerator());
-}
 
 void IncrementalExecutor::runAtExitFuncs() {
   // It is legal to register an atexit handler from within another atexit
@@ -172,6 +168,10 @@ IncrementalExecutor::runStaticInitializersOnce(Transaction& T) {
   if (llvm::Error Err = m_JIT->runCtors()) {
     llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
                                 "[runStaticInitializersOnce]: ");
+    // The failed initializer stays pending in the platform and would fail
+    // the next initialize(); consume it now.
+    llvm::consumeError(m_JIT->runCtors());
+    return kExeUnresolvedSymbols;
   }
   return kExeSuccess;
 }

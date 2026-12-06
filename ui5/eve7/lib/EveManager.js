@@ -3,15 +3,26 @@
 
 // TODO: add dependency from JSROOT components
 
-sap.ui.define([], function() {
+sap.ui.define(['rootui5/eve7/lib/ElementMaker'], function(ElementMaker) {
 
    "use strict";
 
    class EveManager {
 
+      /** An element's matrix as streamed by REveElement: base64 of its 16
+        * doubles, column-major. Returns a Float64Array, or null for none. */
+      static decodeMatrix(m) {
+         if (!m) return null;
+         const bin = atob(m), bytes = new Uint8Array(bin.length);
+         for (let i = 0; i < bin.length; ++i)
+            bytes[i] = bin.charCodeAt(i);
+         return new Float64Array(bytes.buffer, 0, 16);
+      }
+
       constructor()
       {
          this.map    = {}; // use object, not array
+         this.server_time_offset = null; // performance.now() - server ms
          this.childs = [];
          this.last_json = null;
          this.scene_changes = null;
@@ -25,11 +36,11 @@ sap.ui.define([], function() {
          this.global_selection_id = null;
          this.global_highlight_id = null;
 
-         this.EChangeBits = { "kCBColorSelection": 1, "kCBTransBBox": 2, "kCBObjProps": 4, "kCBVisibility": 8,  "kCBAdded": 16 };
+         this.EChangeBits = { "kCBCoreJson": 1, "kCBTrans": 2, "kCBObjProps": 4, "kCBVisibility": 8,  "kCBAdded": 16,
+                              "kCBRenderEntries": 32 };
 
          this.controllers = [];
          this.gl_controllers = [];
-         this.selection_change_foos = [];
 
          this.initialized = false;
          this.busyProcessingChanges = false;
@@ -54,10 +65,26 @@ sap.ui.define([], function() {
       UseConnection(handle)
       {
          this.handle = handle;
-         this.is_rcore = (handle.getUserArgs("GLViewer") == "RCore");
 
          handle.setReceiver(this);
          handle.connect();
+      }
+
+      /** For a router page (expanded view) of viewer viewName: the manager and
+       * viewer element id of the main page in the same app, what switchSingle()
+       * passes in EVE.$eve7tmp. Needed when the page is reached without it,
+       * e.g. by browser forward. The name can be shortened at the first space
+       * (Views menu), so a prefix also matches. Returns null when there is no
+       * main page or no such viewer. */
+      static FindMainPageViewer(view, viewName)
+      {
+         let app = view.getParent();
+         let main = app?.getPages?.().find(p => p.getViewName?.() === "rootui5.eve7.view.Main");
+         let mgr = main?.getController()?.mgr;
+         let viewers = (viewName && mgr?.FindViewers()) || [];
+         let viewer = viewers.find(v => v.fName === viewName) ||
+                      viewers.find(v => v.fName.indexOf(viewName) === 0);
+         return viewer ? { mgr: mgr, eveViewerId: viewer.fElementId } : null;
       }
 
       onWebsocketClosed() {
@@ -105,11 +132,6 @@ sap.ui.define([], function() {
          this.gl_controllers.push(c);
       }
 
-      RegisterSelectionChangeFoo(arg)
-      {
-         this.selection_change_foos.push(arg);
-      }
-
       /** Called when data comes via the websocket */
       onWebsocketMsg(handle, msg, offset) {
          // if (this.ignore_all) return;
@@ -134,9 +156,13 @@ sap.ui.define([], function() {
             }
 
             else if (resp[0] && resp[0].content == "REveScene::StreamElements") {
+               // The last entry is a trailer with the server time, see
+               // REveScene::AppendServerTime(); the rest are header and elements.
+               this.noteServerTime(resp.pop().server_time);
                this.ImportSceneJson(resp);
             }
             else if (resp.header && resp.header.content == "ElementsRepresentaionChanges") {
+               this.noteServerTime(resp.server_time);
                this.ImportSceneChangeJson(resp);
             }
             else if (resp.content == "BeginChanges") {
@@ -155,8 +181,15 @@ sap.ui.define([], function() {
                   });
                }
             }
+            else if (resp.content == "Motion") {
+               this.noteServerTime(resp.server_time);
+               this.ImportMotion(resp);
+            }
             else if (resp.content == "BrowseElement") {
                this.BrowseElement(resp.id);
+            }
+            else if (resp.content == "GrabImage") {
+               this.GrabImages(resp);
             } else {
                console.error("OnWebsocketMsg Unhandled message type: msg len=", msg.length, " txt:", msg.substr(0, 120), "...");
             }
@@ -180,12 +213,13 @@ sap.ui.define([], function() {
 
          // Sergey: NextEvent() here just to handle data recording in event_demo.C
 
-         if ((this.handle.kind != "file") || (mir_call == "NextEvent()")) {
+         if (!this.handle.isStandalone() || (mir_call == "NextEvent()")) {
 
+            // The keys are the members of REveManager::MIR, read with TBufferJSON::FromJSON().
             let req = {
-               "mir" : mir_call,
+               "fMir" : mir_call,
                "fElementId" : element_id,
-               "class" : element_class
+               "fClass" : element_class
             }
 
             this.handle.send(JSON.stringify(req));
@@ -226,16 +260,68 @@ sap.ui.define([], function() {
          return this.childs[0].childs[2].childs;
       }
 
-      /** Invoke function on all receiver of scene events - when such function exists */
-      callSceneReceivers(scene, fname, arg) {
+      /** Dispatch an element change to the scene's receivers, skipping any whose
+        * `changeBitMask` excludes its bits. Summary masks out kCBTrans, which
+        * a moving element streams several times a second. */
+      callSceneElementChange(scene, em) {
+         if ( ! scene.$receivers) return;
+
+         for (let i = 0; i < scene.$receivers.length; i++) {
+            let receiver = scene.$receivers[i];
+            if (typeof receiver.sceneElementChange != "function") continue;
+
+            let mask = receiver.changeBitMask;
+            if (mask !== undefined && !(em.changeBit & mask)) continue;
+
+            receiver.sceneElementChange(em);
+         }
+      }
+
+      /** Invoke `fname` on every receiver of `scene` that implements it; a receiver
+        * may implement only some of the callbacks. */
+      callSceneReceivers(scene, fname, ...args) {
          if (scene.$receivers) {
              for (let i=0; i < scene.$receivers.length; i++) {
                  let receiver = scene.$receivers[i];
                  if (typeof receiver[fname] == "function")
-                    receiver[fname](arg);
+                    receiver[fname](...args);
              }
          }
      }
+
+      //==============================================================================
+      // The server clock, for motion
+      //==============================================================================
+
+      /** Feed one observation of the server clock: `t` is the server time, in
+        * ms, at which the message carrying it was sent.
+        *
+        * A sample is performance.now() - t: the true offset plus the one-way
+        * delay plus local processing delay. The additions are positive, so the
+        * smallest sample is the best estimate, as in NTP. A sample above the
+        * estimate pulls it up by 0.0005 of the difference, so one fast outlier
+        * does not pin it low and clock drift is followed.
+        *
+        * The residual error is a constant lag of about the one-way latency. It
+        * shifts every object equally, so objects do not jitter against each
+        * other.
+        */
+      noteServerTime(t) {
+         if (t === undefined) return;
+         const s = performance.now() - t;
+
+         if (this.server_time_offset === null || s < this.server_time_offset)
+            this.server_time_offset = s;
+         else
+            this.server_time_offset += (s - this.server_time_offset) * 0.0005;
+      }
+
+      /** The server's time now, in ms; 0 before the first message. */
+      serverNow() {
+         return (this.server_time_offset === null) ? 0 : performance.now() - this.server_time_offset;
+      }
+
+      //==============================================================================
 
       ImportSceneJson(arr)
       {
@@ -294,7 +380,7 @@ sap.ui.define([], function() {
             let elId = ids[i];
             let elem = this.GetElement(elId);
             if (!elem) {
-               console.warning("EveManager.removeElements REveElement not found in map, id = ", elId);
+               console.warn("EveManager.removeElements REveElement not found in map, id = ", elId);
                continue;
             }
 
@@ -306,12 +392,15 @@ sap.ui.define([], function() {
 
                   if (mc[i].fElementId === elId) {
                      mc.splice(i, 1);
+                     i--; // ensure that next element checked
                   }
                }
             }
             else {
-               console.warning("EveManager.removeElements can't remove child from mother, mother id = ", elem.fMotherId);
+               console.warn("EveManager.removeElements can't remove child from mother, mother id = ", elem.fMotherId);
             }
+            if (elem.render_data)
+               ElementMaker.forRenderData(elem.render_data).release(elem.render_data);
             delete this.map[elId];
          }
       }
@@ -414,23 +503,41 @@ sap.ui.define([], function() {
                }
             }
 
+            // New contents of some render data entries: the element keeps its
+            // render data and takes the new arrays; EveScene updates the GPU
+            // resources the entries became.
+            if ((em.changeBit & this.EChangeBits.kCBRenderEntries) && !(em.changeBit & this.EChangeBits.kCBObjProps)) {
+               em.changed_entries = ElementMaker.forRenderData(obj.render_data).merge(obj.render_data, em.render_data);
+               delete em.render_data;
+            }
+
             if (em.changeBit & this.EChangeBits.kCBObjProps) {
+               // Optional keys: clear the old values; the message brings the
+               // current ones, if any.
+               if (obj.render_data)
+                  ElementMaker.forRenderData(obj.render_data).release(obj.render_data);
                delete obj.render_data;
-               // AMT note ... the REveSelection changes fall here
-               // I think this should be a separate change bit
-               // Yes, or maybe Color should be be json only, ObjProps for RnrData.
-               // Although some classes might have an extended json part --
-               // and this case could be separated out.
+               delete obj.bbox;
+               delete obj.bbox_not_in_world;
                delete obj.sel_list;
+               delete obj.matrix;
+               delete obj.motion;
                jQuery.extend(obj, em);
                this.ParseUpdateTriggersAndProcessPostStream(obj);
             }
-            else if (em.changeBit & this.EChangeBits.kCBColorSelection) {
-               delete em.render_data;
-               Object.assign(obj, em);
+            else {
+               if (em.changeBit & this.EChangeBits.kCBCoreJson) {
+                  delete em.render_data;
+                  Object.assign(obj, em);
+               }
+               if (em.changeBit & this.EChangeBits.kCBTrans) {
+                  // Matrix and motion; EveScene sets them on the element's node.
+                  delete obj.matrix;
+                  Object.assign(obj, em);
+               }
             }
 
-            this.callSceneReceivers(scene, "sceneElementChange", em);
+            this.callSceneElementChange(scene, em);
          }
 
          this.listScenesToRedraw.push(scene);
@@ -466,39 +573,37 @@ sap.ui.define([], function() {
 
             if (!elem.render_data) continue;
 
-            // in the scene change update check change bits are kCBElementAdded or kCBObjProps
-           //  see REveScene::StreamRepresentationChanges binary stream
+            // In a scene change only kCBElementAdded, kCBObjProps and kCBRenderEntries
+            // carry binary data, see REveScene::StreamRepresentationChanges.
             if (this.scene_changes) {
                if (!(elem.changeBit & this.EChangeBits.kCBObjProps
-                  || elem.changeBit & this.EChangeBits.kCBAdded))
+                  || elem.changeBit & this.EChangeBits.kCBAdded
+                  || elem.changeBit & this.EChangeBits.kCBRenderEntries))
                   continue;
             }
 
             let rd = elem.render_data,
-                off = offset + rd.rnr_offset,
-                obj = this.GetElement(elem.fElementId);
+                off = offset + rd.rnr_offset;
 
             if (off !== lastoff)
                console.error('Element ' + elem.fName + ' offset mismatch ' + off + ' != ' + lastoff);
 
-            if (rd.trans_size) {
-               rd.matrix = new Float32Array(rawdata, off, rd.trans_size);
-               off += rd.trans_size*4;
-            }
-            if (rd.vert_size) {
-               rd.vtxBuff = new Float32Array(rawdata, off, rd.vert_size);
-               off += rd.vert_size*4;
-            }
-            if (rd.norm_size) {
-               rd.nrmBuff = new Float32Array(rawdata, off, rd.norm_size);
-               off += rd.norm_size*4;
-            }
-            if (rd.index_size) {
-               rd.idxBuff = new Uint32Array(rawdata, off, rd.index_size);
-               off += rd.index_size*4;
+            // Render data without entries has no block whose size is known:
+            // the element is skipped, and the next element's offset check
+            // reports the bytes it may have had.
+            if (!rd.entries) {
+               console.error('Element ' + elem.fName + ' (' + elem.fElementId + '): render_data without entries');
+               continue;
             }
 
-            lastoff = off;
+            // The tagged entries, read by the maker class of rnr_func; by
+            // default each is a copy of its bytes, typed by the entry.
+            try {
+               lastoff = ElementMaker.forRenderData(rd).ingest(rd, rawdata, off);
+            } catch (e) {
+               console.error('Element ' + elem.fName + ':', e);
+               lastoff = off + (rd.size || 0);
+            }
          }
 
          if (lastoff !== rawdata.byteLength)
@@ -671,18 +776,6 @@ sap.ui.define([], function() {
          sel.prev_sel_list = sel.sel_list;
          sel.sel_list      = [];
 
-         // XXXXX handle outline visible/hidden color changes
-         // Should I check for change? Do I have old values?
-         // Also ... check how this is done on init.
-         // And think how to do it for multiple selections / connections
-         // -----
-         for (let foo of this.selection_change_foos)
-         {
-            // XXXX Need to be smarter, pass which selection has changed.
-            // But also need some support for more of them and their handling.
-            foo(this);
-         }
-
          // redraw
          for (let item of changedSet)
          {
@@ -700,28 +793,16 @@ sap.ui.define([], function() {
       SelectElement(selection_obj, element, sec_idcs, extra)
       {
          let scene = this.GetElement(element.fSceneId);
-         if (scene.$receivers) {
-            for (let r of scene.$receivers)
-            {
-               r.SelectElement(selection_obj, element.fElementId, sec_idcs, extra);
-            }
-         }
-
-         // console.log("EveManager.SelectElement", element, scene.$receivers[0].viewer.outline_pass.id2obj_map);
+         this.callSceneReceivers(scene, "SelectElement",
+                                 selection_obj, element.fElementId, sec_idcs, extra);
       }
 
       UnselectElement(selection_obj, element)
       {
          let scene = this.GetElement(element.fSceneId);
 
-         if (scene.$receivers) {
-            for (let r of scene.$receivers)
-            {
-               r.UnselectElement(selection_obj, element.fElementId);
-            }
-         }
-
-         // console.log("EveManager.UnselectElement", element, scene.$receivers[0].viewer.outline_pass.id2obj_map);
+         this.callSceneReceivers(scene, "UnselectElement",
+                                 selection_obj, element.fElementId);
       }
 
       ServerEndRedrawCallback()
@@ -740,14 +821,14 @@ sap.ui.define([], function() {
             }
          }
 
-         if (this.is_rcore)
-         {
-            for (let v of viewers ) {
-               v.timeStampAttributesAndTextures();
-            }
+         for (let v of viewers ) {
+            v.timeStampAttributesAndTextures();
          }
 
          for (let item of recs) {
+            // A receiver implements only the callbacks it needs;
+            // Annotations, for one, has no endChanges().
+            if (typeof item.endChanges !== "function") continue;
             try {
                item.endChanges();
             } catch (e) {
@@ -756,17 +837,68 @@ sap.ui.define([], function() {
             }
          }
 
-         if (this.is_rcore)
-         {
-            for (let v of viewers ) {
-               v.clearAttributesAndTextures();
-            }
+         for (let v of viewers ) {
+            v.clearAttributesAndTextures();
          }
 
 
-         if (this.handle.kind != "file")
+         if (!this.handle.isStandalone())
             this.handle.send("__REveDoneChanges");
          this.busyProcessingChanges = false;
+      }
+
+      /** Apply a "Motion" message: transformation-only updates sent outside the
+        * BeginChanges/EndChanges cycle, with no acknowledgement.
+        * Only EveScene implements sceneElementMotion, so the element tree and
+        * the editor never see these. */
+      ImportMotion(resp)
+      {
+         let els = resp.els;
+         if (!els) return;
+
+         for (let i = 0; i < els.length; ++i) {
+            let em = els[i];
+            let obj = this.map[em.fElementId];
+            if (!obj) continue;   // removed, or not yet created
+
+            // The element mirrors what the server sent; a view that is built
+            // again, see EveScene.redrawScene(), places its node from it.
+            if (em.matrix) obj.matrix = em.matrix; else delete obj.matrix;
+            obj.motion = em.motion;
+
+            let scene = this.GetElement(em.fSceneId);
+            if (scene)
+               this.callSceneReceivers(scene, "sceneElementMotion", em);
+         }
+      }
+
+      /** Server-driven image capture: every GL viewer on this client, or those named
+        * in `req.viewers`, grabs its frame and posts it to `req.url`. */
+      GrabImages(req)
+      {
+         let want = (req.viewers && req.viewers.length) ? new Set(req.viewers) : null;
+         let n = 0;
+
+         for (let ctrl of this.gl_controllers)
+         {
+            let v = ctrl.viewer;
+            if (!v || typeof v.grabAndPostImage !== "function")
+               continue; // no viewer yet, or one without a capture path
+
+            let eveView = this.GetElement(ctrl.eveViewerId);
+            let name = eveView ? eveView.fName : "unknown_view";
+            if (want && !want.has(name))
+               continue;
+
+            v.grabAndPostImage({ url:       req.url,
+                                 event_id:  req.event_id,
+                                 view_type: name,
+                                 scale:     req.scale });
+            ++n;
+         }
+
+         if (n === 0)
+            console.warn("EveManager.GrabImages: no capable GL viewer matched", req);
       }
 
       /** Method invoked from server message to browse to element elid */
@@ -780,7 +912,9 @@ sap.ui.define([], function() {
          }
       }
 
-      /** Returns true if element match to some entry in selection */
+      /** Whether the selection `globalid` holds just `eve_el` with the
+        * secondary indices `indx`: an index, an array of them, or none. An
+        * index of 0 is an index, not none. */
       MatchSelection(globalid, eve_el, indx) {
          let so = this.GetElement(globalid);
 
@@ -789,16 +923,12 @@ sap.ui.define([], function() {
          {
             let h = a[0];
             if (h.primary == eve_el.fElementId || h.primary == eve_el.fMasterId) {
-               if (indx) {
-                  if (h.sec_idcs && h.sec_idcs[0] == indx) {
-                     return true;
-                  }
-               }
-               if ( ! indx && ! h.sec_idcs.length) {
-                  return true;
-               }
+               let want = Array.isArray(indx) ? indx : (Number.isInteger(indx) ? [ indx ] : []);
+               let have = h.sec_idcs || [];
+               return want.length == have.length && want.every((v, i) => v == have[i]);
             }
          }
+         return false;
       }
 
       UT_EveViewerUpdate(el) {
@@ -915,7 +1045,7 @@ sap.ui.define([], function() {
        * Can be used for debugging or as offline app */
       InterceptMIR(mir_call, element_id, element_class) {
 
-         if (this.handle.kind != "file")
+         if (!this.handle.isStandalone())
             return false;
 
          // just do not intercept

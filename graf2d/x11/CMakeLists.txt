@@ -9,15 +9,14 @@
 # @author Pere Mato, CERN
 ############################################################################
 
+set(GX11_HEADERS TGX11.h)
 ROOT_STANDARD_LIBRARY_PACKAGE(GX11
   HEADERS
-    TGX11.h
+    ${GX11_HEADERS}
   SOURCES
-    src/gifdecode.c
-    src/gifencode.c
-    src/gifquantize.c
+    ../gifencode/gifdecode.cxx
+    ../gifencode/gifencode.cxx
     src/GX11Gui.cxx
-    src/Rotated.cxx
     src/TGX11.cxx
   DICTIONARY_OPTIONS
     -writeEmptyRootPCM
@@ -25,6 +24,7 @@ ROOT_STANDARD_LIBRARY_PACKAGE(GX11
     ${X11_LIBRARIES}
     ${X11_Xpm_LIB}
     ${CMAKE_THREAD_LIBS_INIT}
+    xvertext
   DEPENDENCIES
     Core
     MathCore
@@ -33,8 +33,19 @@ ROOT_STANDARD_LIBRARY_PACKAGE(GX11
     FILTER "X11$"
 )
 
-target_include_directories(GX11 PRIVATE ${X11_INCLUDE_DIR})
+set(RELATIVE_INC_HEADERS ${GX11_HEADERS})
+list(TRANSFORM RELATIVE_INC_HEADERS PREPEND inc/)
+target_sources(GX11
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/ ../gifencode
+  FILES
+    ${RELATIVE_INC_HEADERS}
+    ../gifencode/gifencode.h
+    ../gifencode/gifdecode.h
+    inc/LinkDef.h
+)
 
-if(AIX)
-  target_include_directories(GX11 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/inc)
-endif()
+target_include_directories(GX11 PRIVATE ${X11_INCLUDE_DIR})
+target_include_directories(GX11 PRIVATE ../gifencode)

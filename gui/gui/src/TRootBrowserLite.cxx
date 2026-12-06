@@ -58,6 +58,7 @@ Explorer). The widgets used are the new native ROOT GUI widgets.
 #include "TInterpreter.h"
 #include "TGuiBuilder.h"
 #include "TImage.h"
+#include "TASUtils.h"
 #include "TVirtualPad.h"
 #include "KeySymbols.h"
 #include "THashTable.h"
@@ -67,7 +68,6 @@ Explorer). The widgets used are the new native ROOT GUI widgets.
 #include "TBufferFile.h"
 #include "TFolder.h"
 #include "Getline.h"
-#include "snprintf.h"
 #include "TVirtualX.h"
 
 #include "HelpText.h"
@@ -76,6 +76,7 @@ Explorer). The widgets used are the new native ROOT GUI widgets.
 #include "TWin32SplashThread.h"
 #endif
 
+#include <cstdio>
 // Browser menu command ids
 enum ERootBrowserCommands {
    kFileNewBrowserLite,
@@ -503,11 +504,11 @@ void TRootIconBox::GetObjPictures(const TGPicture **pic, const TGPicture **spic,
 
    if (!(*pic) && xpm) {
       if (im && im->SetImageBuffer((char**)&name, TImage::kXpm)) {
-         *pic = fClient->GetPicturePool()->GetPicture(iconname, im->GetPixmap(),
-                                                      im->GetMask());
+         *pic = fClient->GetPicturePool()->GetPicture(iconname, TASUtils::GetPixmap(im),
+                                                      TASUtils::GetMask(im));
          im->Scale(im->GetWidth()/2, im->GetHeight()/2);
-         *spic = fClient->GetPicturePool()->GetPicture(iconname, im->GetPixmap(),
-                                                      im->GetMask());
+         *spic = fClient->GetPicturePool()->GetPicture(iconname, TASUtils::GetPixmap(im),
+                                                      TASUtils::GetMask(im));
       }
 
       fClient->GetMimeTypeList()->AddType("[thumbnail]", iconname, iconname, iconname, "->Browse()");
@@ -592,10 +593,10 @@ void TRootIconBox::AddObjItem(const char *name, TObject *obj, TClass *cl)
       }
 
       TIconBoxThumb *thumb = 0;
-      char *thumbname = gSystem->ConcatFileName(gSystem->WorkingDirectory(), name);
+      TString temp_name = name;
+      const char *thumbname = gSystem->PrependPathName(gSystem->WorkingDirectory(), temp_name);
       thumb = (TIconBoxThumb *)fThumbnails->FindObject(gSystem->IsAbsoluteFileName(name) ? name :
                                                        thumbname);
-      delete []thumbname;
 
       if (thumb) {
          spic = thumb->fSmall;
@@ -898,7 +899,6 @@ void TRootIconBox::RemoveAll()
 // ROOT object browser (looking like Windows Explorer).
 //_____________________________________________________________________________
 
-ClassImp(TRootBrowserLite);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create browser with a specified width and height.
@@ -1711,9 +1711,8 @@ void TRootBrowserLite::ExecuteDefaultAction(TObject *obj)
          if (gSystem->IsAbsoluteFileName(sf->GetName())) {
             path = sf->GetName();
          } else {
-            char *buf = gSystem->ConcatFileName(gSystem->WorkingDirectory(), sf->GetName());
-            path = buf;
-            delete [] buf;
+            path = sf->GetName();
+            gSystem->PrependPathName(gSystem->WorkingDirectory(), path);
          }
 
          TIconBoxThumb *thumb = (TIconBoxThumb*)fIconBox->fThumbnails->FindObject(path.Data());
@@ -1748,9 +1747,9 @@ void TRootBrowserLite::ExecuteDefaultAction(TObject *obj)
             img->Merge(img, "tint");   // contrasting
             img->DrawBox(0, 0, w, h, "#ffff00", 1); // yellow frame
 
-            pic = fClient->GetPicturePool()->GetPicture(path.Data(), img->GetPixmap(), 0);
+            pic = fClient->GetPicturePool()->GetPicture(path.Data(), TASUtils::GetPixmap(img), 0);
             img->Scale(w/3, h/3);
-            spic = fClient->GetPicturePool()->GetPicture(path.Data(), img->GetPixmap(), 0);
+            spic = fClient->GetPicturePool()->GetPicture(path.Data(), TASUtils::GetPixmap(img), 0);
 
             thumb = new TIconBoxThumb(path.Data(), spic, pic);
             fIconBox->fThumbnails->Add(thumb);
@@ -3042,7 +3041,7 @@ void TRootBrowserLite::BrowseTextFile(const char *file)
                                  kSunkenFrame | kDoubleBorder);
       TColor *col = gROOT->GetColor(19);
       if (col)
-         fTextEdit->SetBackgroundColor(col->GetPixel());
+         fTextEdit->SetBackgroundColor(gVirtualX->GetPixel(col->GetNumber()));
       if (TGSearchDialog::SearchDialog()) {
          TGSearchDialog::SearchDialog()->Connect("TextEntered(char *)", "TGTextEdit",
                                                  fTextEdit, "Search(char *,Bool_t,Bool_t)");
@@ -3088,14 +3087,13 @@ void TRootBrowserLite::BrowseTextFile(const char *file)
 
 void TRootBrowserLite::ExecMacro()
 {
-   char *tmpfile = gSystem->ConcatFileName(gSystem->TempDirectory(),
-                                           fTextFileName.Data());
+   TString temp = fTextFileName.Data();
+   const char *tmpfile = gSystem->PrependPathName(gSystem->TempDirectory(), temp);
 
    gROOT->SetExecutingMacro(kTRUE);
    fTextEdit->SaveFile(tmpfile, kFALSE);
    gROOT->Macro(tmpfile);
    gSystem->Unlink(tmpfile);
-   delete [] tmpfile;
    gROOT->SetExecutingMacro(kFALSE);
 }
 

@@ -53,17 +53,14 @@ It can be displayed with respect to any origin.
 #include "TError.h"
 #include "TMath.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 
+#include <cstdio>
 #include <cerrno>
 #include <cstdlib>
 #include <climits>
 #include <iostream>
 
 
-ClassImp(TGFont);
-ClassImp(TGFontPool);
-ClassImp(TGTextLayout);
 
 #define FONT_FAMILY     0
 #define FONT_SIZE       1

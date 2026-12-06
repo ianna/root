@@ -32,9 +32,6 @@ const TGFont *TGProgressBar::fgDefaultFont = nullptr;
 TGGC         *TGProgressBar::fgDefaultGC = nullptr;
 
 
-ClassImp(TGProgressBar);
-ClassImp(TGHProgressBar);
-ClassImp(TGVProgressBar);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create progress bar.
@@ -416,7 +413,7 @@ void TGProgressBar::SavePrimitive(std::ostream &out, Option_t *option /*= ""*/)
    }
 
    if (fBarColorGC.GetForeground() != GetDefaultSelectedBackground()) {
-      out << "   " << GetName() << "->SetBarColor(\"" << TColor::PixelAsHexString(fBarColorGC.GetForeground())
+      out << "   " << GetName() << "->SetBarColor(\"" << TVirtualX::PixelAsHexString(fBarColorGC.GetForeground())
           << "\");\n";
    }
 

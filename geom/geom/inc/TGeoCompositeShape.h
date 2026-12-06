@@ -14,16 +14,11 @@
 
 #include "TGeoBBox.h"
 
-/////////////////////////////////////////////////////////////////////////////
-//                                                                         //
-// TGeoCompositeShape - composite shape class. A composite shape contains  //
-//   a list of primitive shapes, the list of corresponding transformations //
-//   and a boolean finder handling boolean operations among components.    //
-//                                                                         //
-/////////////////////////////////////////////////////////////////////////////
-
 class TGeoBoolNode;
 
+/// @details A composite shape contains
+/// a list of primitive shapes, the list of corresponding transformations
+/// and a boolean finder handling boolean operations among components.
 class TGeoCompositeShape : public TGeoBBox {
 private:
    // data members
@@ -69,7 +64,9 @@ public:
    Bool_t GetPointsOnSegments(Int_t /*npoints*/, Double_t * /*array*/) const override { return kFALSE; }
    void InspectShape() const override;
    Bool_t IsComposite() const override { return kTRUE; }
+   Bool_t IsConvex() const final { return kFALSE; }
    Bool_t IsCylType() const override { return kFALSE; }
+   void InvalidateMeshCaches();
    void MakeNode(const char *expression);
    virtual Bool_t PaintComposite(Option_t *option = "") const;
    void RegisterYourself();

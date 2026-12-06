@@ -1,6 +1,5 @@
 // Author: Sergey Linev <s.linev@gsi.de>
 // Date: 2018-10-17
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2019, Rene Brun and Fons Rademakers.               *
@@ -37,12 +36,15 @@
 #include <process.h>
 #else
 #include <unistd.h>
-#include <stdlib.h>
-#include <signal.h>
+#include <cstdlib>
+#include <csignal>
 #include <spawn.h>
 #ifdef R__MACOSX
 #include <sys/wait.h>
 #include <crt_externs.h>
+#elif defined(__FreeBSD__)
+#include <sys/wait.h>
+#include <dlfcn.h>
 #else
 #include <wait.h>
 #endif
@@ -122,13 +124,15 @@ class RWebBrowserHandle : public RWebDisplayHandle {
    browser_process_id fPid;
 
 public:
-   RWebBrowserHandle(const std::string &url, const std::string &tmpdir, const std::string &tmpfile, const std::string &dump) :
-      RWebDisplayHandle(url), fTmpDir(tmpdir), fTmpFile(tmpfile)
+   RWebBrowserHandle(const std::string &url, const std::string &tmpdir, const std::string &tmpfile,
+                     const std::string &dump)
+      : RWebDisplayHandle(url), fTmpDir(tmpdir), fTmpFile(tmpfile)
    {
       SetContent(dump);
    }
 
-   RWebBrowserHandle(const std::string &url, const std::string &tmpdir, const std::string &tmpfile, browser_process_id pid)
+   RWebBrowserHandle(const std::string &url, const std::string &tmpdir, const std::string &tmpfile,
+                     browser_process_id pid)
       : RWebDisplayHandle(url), fTmpDir(tmpdir), fTmpFile(tmpfile), fHasPid(true), fPid(pid)
    {
    }
@@ -137,19 +141,30 @@ public:
    {
 #ifdef _MSC_VER
       if (fHasPid)
-         gSystem->Exec(("taskkill /F /PID "s + std::to_string(fPid) + " >NUL 2>NUL").c_str());
-      std::string rmdir = "rmdir /S /Q ", rmfile = "del /F ";
+         gSystem->Exec(("taskkill /F /PID " + std::to_string(fPid) + " >NUL 2>NUL").c_str());
+      std::string rmdir = "rmdir /S /Q ";
 #else
       if (fHasPid)
          kill(fPid, SIGKILL);
-      std::string rmdir = "rm -rf ", rmfile = "rm -f ";
+      std::string rmdir = "rm -rf ";
 #endif
       if (!fTmpDir.empty())
          gSystem->Exec((rmdir + fTmpDir).c_str());
-      if (!fTmpFile.empty())
-         gSystem->Exec((rmfile + fTmpFile).c_str());
+      RemoveStartupFiles();
    }
 
+   void RemoveStartupFiles() override
+   {
+#ifdef _MSC_VER
+      std::string rmfile = "del /F ";
+#else
+      std::string rmfile = "rm -f ";
+#endif
+      if (!fTmpFile.empty()) {
+         gSystem->Exec((rmfile + fTmpFile).c_str());
+         fTmpFile.clear();
+      }
+   }
 };
 
 } // namespace ROOT
@@ -218,12 +233,36 @@ void RWebDisplayHandle::BrowserCreator::TestProg(const std::string &nexttry, boo
 #endif
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////////////
+/// Create temporary file for web display
+/// Normally gSystem->TempFileName() method used to create file in default temporary directory
+/// For snap chromium use of default temp directory is not always possible therefore one switches to home directory
+/// But one checks if default temp directory modified and already points to /home folder
+
+FILE *RWebDisplayHandle::BrowserCreator::TemporaryFile(TString &name, int use_home_dir, const char *suffix)
+{
+   std::string dirname;
+   if (use_home_dir > 0) {
+      if (use_home_dir == 1) {
+         const char *tmp_dir = gSystem->TempDirectory();
+         if (tmp_dir && (strncmp(tmp_dir, "/home", 5) == 0))
+            use_home_dir = 0;
+         else if (!tmp_dir || (strncmp(tmp_dir, "/tmp", 4) == 0))
+            use_home_dir = 2;
+      }
+
+      if (use_home_dir > 1)
+         dirname = gSystem->GetHomeDirectory();
+   }
+   return gSystem->TempFileName(name, use_home_dir > 1 ? dirname.c_str() : nullptr, suffix);
+}
 
 static void DummyTimeOutHandler(int /* Sig */) {}
 
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 /// Display given URL in web browser
+/// \note See more details related to webdisplay on RWebWindowsManager::ShowWindow
 
 std::unique_ptr<RWebDisplayHandle>
 RWebDisplayHandle::BrowserCreator::Display(const RWebDisplayArgs &args)
@@ -257,6 +296,13 @@ RWebDisplayHandle::BrowserCreator::Display(const RWebDisplayArgs &args)
 
    ProcessGeometry(exec, args);
 
+   std::string extra = args.GetExtraArgs();
+   if (!extra.empty()) {
+      auto p = exec.find("$url");
+      if (p != std::string::npos)
+         exec.insert(p, extra + " ");
+   }
+
    std::string rmdir = MakeProfile(exec, args.IsBatchMode() || args.IsHeadless());
 
    std::string tmpfile;
@@ -265,7 +311,7 @@ RWebDisplayHandle::BrowserCreator::Display(const RWebDisplayArgs &args)
    if (((url.find("token=") != std::string::npos) || (url.find("key=") != std::string::npos)) && !args.IsBatchMode() && !args.IsHeadless()) {
       TString filebase = "root_start_";
 
-      auto f = gSystem->TempFileName(filebase, nullptr, ".html");
+      auto f = TemporaryFile(filebase, IsSnapBrowser() ? 1 : 0, ".html");
 
       bool ferr = false;
 
@@ -355,6 +401,10 @@ RWebDisplayHandle::BrowserCreator::Display(const RWebDisplayArgs &args)
 
 #ifdef R__MACOSX
       char **envp = *_NSGetEnviron();
+#elif defined (__FreeBSD__)
+      //this is needed because the FreeBSD linker does not like to resolve these special symbols
+      //in shared libs with -Wl,--no-undefined
+      char** envp = (char**)dlsym(RTLD_DEFAULT, "environ");
 #else
       char **envp = environ;
 #endif
@@ -587,6 +637,7 @@ RWebDisplayHandle::ChromeCreator::ChromeCreator(bool _edge) : BrowserCreator(tru
    TestProg("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
 #endif
 #ifdef R__LINUX
+   TestProg("/snap/bin/chromium"); // test snap before to detect it properly
    TestProg("/usr/bin/chromium");
    TestProg("/usr/bin/chromium-browser");
    TestProg("/usr/bin/chrome-browser");
@@ -611,9 +662,16 @@ RWebDisplayHandle::ChromeCreator::ChromeCreator(bool _edge) : BrowserCreator(tru
    bool use_normal = (fChromeVersion < 119) || (fChromeVersion > 131);
 #endif
    if (use_normal) {
+      TString extra_arg;
+      // in starting from version 151 one have to allow use of unsafe swiftshader
+      if (fChromeVersion > 150)
+         extra_arg = "--enable-unsafe-swiftshader";
+      // in docker or github actions disable shared memory usage because of limited resources
+      if (!gSystem->AccessPathName("/.dockerenv", kFileExists) || gSystem->Getenv("GITHUB_ACTIONS"))
+         extra_arg.Append(" --disable-dev-shm-usage");
       // old or newest browser with standard headless mode
-      fBatchExec = gEnv->GetValue((fEnvPrefix + "Batch").c_str(), "fork:--headless --no-sandbox --disable-extensions --disable-audio-output $geometry --dump-dom $url");
-      fHeadlessExec = gEnv->GetValue((fEnvPrefix + "Headless").c_str(), "fork:--headless --no-sandbox --disable-extensions --disable-audio-output $geometry $url");
+      fBatchExec = gEnv->GetValue((fEnvPrefix + "Batch").c_str(), TString::Format("fork:--headless --no-sandbox --disable-extensions --disable-audio-output %s $geometry --dump-dom $url", extra_arg.Data()).Data());
+      fHeadlessExec = gEnv->GetValue((fEnvPrefix + "Headless").c_str(), TString::Format("fork:--headless --no-sandbox --disable-extensions --disable-audio-output %s $geometry $url", extra_arg.Data()).Data());
    } else {
       // newer version with headless=new mode
       fBatchExec = gEnv->GetValue((fEnvPrefix + "Batch").c_str(), "fork:--headless=new --no-sandbox --disable-extensions --disable-audio-output $geometry --dump-dom $url");
@@ -642,11 +700,6 @@ void RWebDisplayHandle::ChromeCreator::ProcessGeometry(std::string &exec, const 
                                            std::to_string(args.GetY() >= 0 ? args.GetY() : 0));
    }
 
-   if (!args.GetExtraArgs().empty()) {
-      if (!geometry.empty()) geometry.append(" ");
-      geometry.append(args.GetExtraArgs());
-   }
-
    exec = std::regex_replace(exec, std::regex("\\$geometry"), geometry);
 }
 
@@ -668,6 +721,9 @@ std::string RWebDisplayHandle::ChromeCreator::MakeProfile(std::string &exec, boo
       TRandom3 rnd;
       rnd.SetSeed(0);
       profile_arg = gSystem->TempDirectory();
+      if ((profile_arg.compare(0, 4, "/tmp") == 0) && IsSnapBrowser())
+         profile_arg = gSystem->GetHomeDirectory();
+
 #ifdef _MSC_VER
       char slash = '\\';
 #else
@@ -700,6 +756,7 @@ RWebDisplayHandle::FirefoxCreator::FirefoxCreator() : BrowserCreator(true)
    TestProg("/Applications/Firefox.app/Contents/MacOS/firefox");
 #endif
 #ifdef R__LINUX
+   TestProg("/snap/bin/firefox");
    TestProg("/usr/bin/firefox");
    TestProg("/usr/bin/firefox-bin");
 #endif
@@ -750,6 +807,8 @@ std::string RWebDisplayHandle::FirefoxCreator::MakeProfile(std::string &exec, bo
       TRandom3 rnd;
       rnd.SetSeed(0);
       std::string profile_dir = gSystem->TempDirectory();
+      if ((profile_dir.compare(0, 4, "/tmp") == 0) && IsSnapBrowser())
+         profile_dir = gSystem->GetHomeDirectory();
 
 #ifdef _MSC_VER
       char slash = '\\';
@@ -768,8 +827,15 @@ std::string RWebDisplayHandle::FirefoxCreator::MakeProfile(std::string &exec, bo
          std::ofstream user_js(profile_dir + "/user.js", std::ios::trunc);
          // workaround for current Firefox, without such settings it fail to close window and terminate it from batch
          // also disable question about upload of data
+         user_js << "user_pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);" << std::endl;
          user_js << "user_pref(\"datareporting.policy.dataSubmissionPolicyAcceptedVersion\", 2);" << std::endl;
          user_js << "user_pref(\"datareporting.policy.dataSubmissionPolicyNotifiedTime\", \"1635760572813\");" << std::endl;
+
+         // try to avoid any kind of dialogs on the start
+         user_js << "user_pref(\"app.update.auto\", false);" << std::endl;
+         user_js << "user_pref(\"browser.shell.checkDefaultBrowser\", false);" << std::endl;
+         user_js << "user_pref(\"browser.aboutwelcome.enabled\", false);" << std::endl;
+         user_js << "user_pref(\"browser.tabs.disableBackgroundLinkLoading\", true);" << std::endl;
 
          // try to ensure that window closes with last tab
          user_js << "user_pref(\"browser.tabs.closeWindowWithLastTab\", true);" << std::endl;
@@ -786,6 +852,11 @@ std::string RWebDisplayHandle::FirefoxCreator::MakeProfile(std::string &exec, bo
             user_js << "user_pref(\"toolkit.legacyUserProfileCustomizations.stylesheets\", true);" << std::endl;
             // do not put tabs in title
             user_js << "user_pref(\"browser.tabs.inTitlebar\", 0);" << std::endl;
+
+#ifdef R__LINUX
+            // fix WebGL creation problem on some Linux platforms
+            user_js << "user_pref(\"webgl.out-of-process\", false);" << std::endl;
+#endif
 
             std::ofstream times_json(profile_dir + "/times.json", std::ios::trunc);
             times_json << "{" << std::endl;
@@ -1041,6 +1112,8 @@ std::string RWebDisplayHandle::GetImageFormat(const std::string &fname)
       return "s.png"s;
    if (EndsWith(".png"))
       return "png"s;
+   if (EndsWith(".html") || EndsWith(".htm"))
+      return "html"s;
    if (EndsWith(".jpg") || EndsWith(".jpeg"))
       return "jpeg"s;
    if (EndsWith(".webp"))
@@ -1062,7 +1135,7 @@ bool RWebDisplayHandle::ProduceImage(const std::string &fname, const std::string
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Produce vector of file names for specified file pattern
-/// Depending from supported file forma
+/// Depending from supported file formats
 
 std::vector<std::string> RWebDisplayHandle::ProduceImagesNames(const std::string &fname, unsigned nfiles)
 {
@@ -1077,7 +1150,7 @@ std::vector<std::string> RWebDisplayHandle::ProduceImagesNames(const std::string
 
       bool has_quialifier = farg.find("%") != std::string::npos;
 
-      if (!has_quialifier && (nfiles > 1) && (fmt != "pdf")) {
+      if (!has_quialifier && (nfiles > 1) && (fmt != "pdf") && (fmt != "html")) {
          farg.insert(farg.rfind("."), "%d");
          has_quialifier = true;
       }
@@ -1087,7 +1160,7 @@ std::vector<std::string> RWebDisplayHandle::ProduceImagesNames(const std::string
             auto expand_name = TString::Format(farg.c_str(), (int) n);
             fnames.emplace_back(expand_name.Data());
          } else if (n > 0)
-            fnames.emplace_back(""); // empty name is multiPdf
+            fnames.emplace_back(""); // empty name is multiPdf or multiHtml
          else
             fnames.emplace_back(fname);
       }
@@ -1109,6 +1182,8 @@ bool RWebDisplayHandle::ProduceImages(const std::string &fname, const std::vecto
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Produce image file(s) using JSON data as source
 /// Invokes JSROOT drawing functionality in headless browser - Google Chrome or Mozilla Firefox
+/// Last argument is name of batch file which is used to create images in headless mode
+/// Log information about created files printed when gDebug > 0
 
 bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, const std::vector<std::string> &jsons, const std::vector<int> &widths, const std::vector<int> &heights, const char *batch_file)
 {
@@ -1116,16 +1191,108 @@ bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, co
       return false;
 
    std::vector<std::string> fmts;
-   for (auto& fname : fnames)
-      fmts.emplace_back(GetImageFormat(fname));
+   unsigned num_non_empty_fmts = 0, num_non_empty_files = 0;
+   for (auto& fname : fnames) {
+      if (!fname.empty())
+         num_non_empty_files++;
+      std::string fmt = GetImageFormat(fname);
+      if (!fmt.empty())
+         num_non_empty_fmts++;
+      fmts.emplace_back(fmt);
+   }
 
-   bool is_any_image = false;
+   bool is_any_image = false, showinfo = gDebug > 0;
+
+   const char *jsrootsys = gSystem->Getenv("JSROOTSYS");
 
    for (unsigned n = 0; (n < fmts.size()) && (n < jsons.size()); n++) {
       if (fmts[n] == "json") {
          std::ofstream ofs(fnames[n]);
          ofs << jsons[n];
          fmts[n].clear();
+         if (showinfo)
+            ::Info("ProduceImages", "JSON file %s size %d bytes has been created", fnames[n].c_str(), (int) jsons[n].length());
+
+      } else if (fmts[n] == "html") {
+         bool is_multi_html = (num_non_empty_fmts == 1) && (num_non_empty_files == 1) && (jsons.size() > 1) && (n == 0);
+
+         std::string filejsrootsys;
+         if (jsrootsys)
+            filejsrootsys = jsrootsys;
+         if (filejsrootsys.empty() || ((filejsrootsys.find("http://") != 0) && (filejsrootsys.find("https://") != 0)))
+            filejsrootsys = "https://root.cern/js/latest";
+
+         std::ofstream ofs(fnames[n]);
+
+         ofs << "<!DOCTYPE html>\n"
+                "<html lang=\"en\">\n"
+                "<head>\n"
+                "  <meta charset=\"utf-8\">\n"
+                "  <title>Dsiplay of ROOT " << (is_multi_html ? "objects" : "object") << "</title>\n"
+                "  <link rel=\"shortcut icon\" href=\"" << filejsrootsys << "/img/RootIcon.ico\"/>\n"
+                "  <script type=\"importmap\">\n"
+                "    { \"imports\": { \"jsroot\": \"" << filejsrootsys << "/modules/main.mjs\" } }\n"
+                "  </script>\n"
+                "  <style>\n";
+         if (is_multi_html) {
+            ofs << "    .root-container {\n"
+                   "      display: flex;\n"
+                   "      flex-direction: column;\n"
+                   "      align-items: center;\n"
+                   "      gap: 20px;\n"
+                   "      width: 100%;\n"
+                   "    }\n";
+         } else {
+            ofs << "    body {\n"
+                   "      margin: 0;\n"
+                   "      padding: 0;\n"
+                   "      display: flex;\n"
+                   "      justify-content: center;\n"
+                   "      align-items: center;\n"
+                   "      min-height: 100vh;\n"
+                   "      background-color: #f0f0f0;\n"
+                   "    }\n";
+         }
+         ofs << "    .root-drawing {\n"
+                "      background-color: white;\n"
+                "      box-shadow: 0 4px 10px rgba(0,0,0,0.1);\n"
+                "    }\n"
+                "  </style>\n"
+                "</head>\n"
+                "<body>\n";
+         if (is_multi_html) {
+            ofs << "  <div class=\"root-container\">\n";
+            for (unsigned k = 0; k < jsons.size(); ++k)
+               ofs << "    <div id=\"drawing" << k << "\" class=\"root-drawing\""
+                      " style=\"width: " << widths[k] << "px;"
+                      " height: " << heights[k] << "px;\"></div>\n";
+            ofs << "  </div>\n";
+         } else {
+            ofs << "  <div id=\"drawing\" class=\"root-drawing\""
+                   " style=\"width: " << widths[n] << "px;"
+                   " min-height: " << heights[n] << "px;\"></div>\n";
+         }
+         ofs << "  <script type=\"module\">\n"
+                "    import { parse, draw } from \"jsroot\";\n";
+         if (is_multi_html) {
+            for (unsigned k = 0; k < jsons.size(); ++k) {
+               ofs << "    const obj" << k << " = parse(" << jsons[k] << ");\n"
+                      "    draw(\"drawing" << k << "\", obj" << k << ");\n";
+            }
+         } else {
+            ofs << "    const obj = parse(" << jsons[n] << ");\n"
+                   "    draw(\"drawing\", obj);\n";
+         }
+         ofs << "  </script>\n"
+                "</body>\n"
+                "</html>\n";
+
+         if (showinfo)
+            ::Info("ProduceImages", "HTML file %s size %d bytes has been created", fnames[n].c_str(), (int) ofs.tellp());
+
+         fmts[n].clear();
+         if (is_multi_html)
+            break;
       } else if (!fmts[n].empty())
          is_any_image = true;
    }
@@ -1139,7 +1306,6 @@ bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, co
    else
       fdebug = TBufferJSON::ToJSON(&fnames, TBufferJSON::kNoSpaces);
 
-   const char *jsrootsys = gSystem->Getenv("JSROOTSYS");
    TString jsrootsysdflt;
    if (!jsrootsys) {
       jsrootsysdflt = TROOT::GetDataDir() + "/js";
@@ -1150,18 +1316,31 @@ bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, co
       jsrootsys = jsrootsysdflt.Data();
    }
 
-   RWebDisplayArgs args; // set default browser kind, only Chrome/Firefox/Edge or CEF/Qt5/Qt6 can be used here
+   RWebDisplayArgs args; // set default browser kind, only Chrome/Firefox/Edge or CEF/Qt6 can be used here
    if (!CheckIfCanProduceImages(args)) {
       R__LOG_ERROR(WebGUILog()) << "Fail to detect supported browsers for image production";
       return false;
    }
 
-   auto isChromeBased = (args.GetBrowserKind() == RWebDisplayArgs::kChrome) || (args.GetBrowserKind() == RWebDisplayArgs::kEdge),
+   auto isChrome = (args.GetBrowserKind() == RWebDisplayArgs::kChrome),
+        isChromeBased = isChrome || (args.GetBrowserKind() == RWebDisplayArgs::kEdge),
         isFirefox = args.GetBrowserKind() == RWebDisplayArgs::kFirefox;
 
    std::vector<std::string> draw_kinds;
    bool use_browser_draw = false, can_optimize_json = false;
+   int use_home_dir = 0;
    TString jsonkind;
+
+   // Some Chrome installation do not allow run html code from files, created in /tmp directory
+   // When during session such failures happened, force usage of home directory from the beginning
+   static int chrome_tmp_workaround = 0;
+
+   if (isChrome) {
+      use_home_dir = chrome_tmp_workaround;
+      auto &h1 = FindCreator("chrome", "ChromeCreator");
+      if (h1 && h1->IsActive() && h1->IsSnapBrowser() && (use_home_dir == 0))
+         use_home_dir = 1;
+   }
 
    if (fmts[0] == "s.png") {
       if (!isChromeBased && !isFirefox) {
@@ -1248,10 +1427,11 @@ bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, co
    filecont = std::regex_replace(filecont, std::regex("\\$draw_heights"), jsonh.Data());
    filecont = std::regex_replace(filecont, std::regex("\\$draw_objects"), mains);
 
-   TString dump_name;
+   TString dump_name, html_name;
+
    if (!use_browser_draw && (isChromeBased || isFirefox)) {
       dump_name = "canvasdump";
-      FILE *df = gSystem->TempFileName(dump_name);
+      FILE *df = BrowserCreator::TemporaryFile(dump_name, use_home_dir);
       if (!df) {
          R__LOG_ERROR(WebGUILog()) << "Fail to create temporary file for dump-dom";
          return false;
@@ -1260,57 +1440,25 @@ bool RWebDisplayHandle::ProduceImages(const std::vector<std::string> &fnames, co
       fclose(df);
    }
 
-   // When true, place HTML file into home directory
-   // Some Chrome installation do not allow run html code from files, created in /tmp directory
-   static bool chrome_tmp_workaround = false;
-
-   TString tmp_name, html_name;
-
 try_again:
 
    if ((args.GetBrowserKind() == RWebDisplayArgs::kCEF) || (args.GetBrowserKind() == RWebDisplayArgs::kQt6)) {
       args.SetUrl(""s);
       args.SetPageContent(filecont);
 
-      tmp_name.Clear();
       html_name.Clear();
 
       R__LOG_DEBUG(0, WebGUILog()) << "Using file content_len " << filecont.length() << " to produce batch images ";
 
    } else {
-      tmp_name = "canvasbody";
-      FILE *hf = gSystem->TempFileName(tmp_name);
+      html_name = "canvasbody";
+      FILE *hf = BrowserCreator::TemporaryFile(html_name, use_home_dir, ".html");
       if (!hf) {
          R__LOG_ERROR(WebGUILog()) << "Fail to create temporary file for batch job";
          return false;
       }
       fputs(filecont.c_str(), hf);
       fclose(hf);
-
-      html_name = tmp_name + ".html";
-
-      if (chrome_tmp_workaround) {
-         std::string homedir = gSystem->GetHomeDirectory();
-         auto pos = html_name.Last('/');
-         if (pos == kNPOS) {
-            TRandom3 rnd;
-            rnd.SetSeed(0);
-            html_name = TString::Format("/random%d.html", rnd.Integer(1000000));
-         } else
-            html_name.Remove(0, pos);
-         html_name = homedir + html_name.Data();
-         gSystem->Unlink(html_name.Data());
-         gSystem->Unlink(tmp_name.Data());
-
-         std::ofstream ofs(html_name.Data(), std::ofstream::out);
-         ofs << filecont;
-      } else {
-         if (gSystem->Rename(tmp_name.Data(), html_name.Data()) != 0) {
-            R__LOG_ERROR(WebGUILog()) << "Fail to rename temp file " << tmp_name << " into " << html_name;
-            gSystem->Unlink(tmp_name.Data());
-            return false;
-         }
-      }
 
       args.SetUrl("file://"s + gSystem->UnixPathName(html_name.Data()));
       args.SetPageContent(""s);
@@ -1356,9 +1504,13 @@ try_again:
 
    auto handle = RWebDisplayHandle::Display(args);
 
-   if (!handle) {
-      R__LOG_DEBUG(0, WebGUILog()) << "Cannot start " << args.GetBrowserName() << " to produce image " << fdebug;
-      return false;
+   // ensure file is created by browser draw
+   if (use_browser_draw && handle) {
+      Int_t batch_timeout = gEnv->GetValue("WebGui.BatchTimeout", 30) * 10;
+      while (gSystem->AccessPathName(wait_file_name.Data()) && (--batch_timeout > 0)) {
+         gSystem->ProcessEvents();
+         gSystem->Sleep(100);
+      }
    }
 
    // delete temporary HTML file
@@ -1369,27 +1521,35 @@ try_again:
          gSystem->Unlink(html_name.Data());
    }
 
-   if (!wait_file_name.IsNull() && gSystem->AccessPathName(wait_file_name.Data())) {
-      R__LOG_ERROR(WebGUILog()) << "Fail to produce image " << fdebug;
+   if (!handle) {
+      R__LOG_DEBUG(0, WebGUILog()) << "Cannot start " << args.GetBrowserName() << " to produce image " << fdebug;
       return false;
    }
 
    if (use_browser_draw) {
-      if (fmts[0] == "s.pdf")
-         ::Info("ProduceImages", "PDF file %s with %d pages has been created", fnames[0].c_str(), (int) jsons.size());
-      else {
+
+      if (gSystem->AccessPathName(wait_file_name.Data())) {
+         R__LOG_ERROR(WebGUILog()) << "Fail to produce image " << fdebug;
+         return false;
+      }
+
+      if (fmts[0] == "s.pdf") {
+         if (showinfo)
+            ::Info("ProduceImages", "PDF file %s with %d pages has been created", fnames[0].c_str(), (int) jsons.size());
+      } else {
          if (isFirefox)
             gSystem->Rename("screenshot.png", fnames[0].c_str());
-         ::Info("ProduceImages", "PNG file %s with %d pages has been created", fnames[0].c_str(), (int) jsons.size());
+         if (showinfo)
+            ::Info("ProduceImages", "PNG file %s with %d pages has been created", fnames[0].c_str(), (int) jsons.size());
       }
    } else {
       auto dumpcont = handle->GetContent();
 
-      if ((dumpcont.length() > 20) && (dumpcont.length() < 60) && !chrome_tmp_workaround && isChromeBased) {
+      if ((dumpcont.length() > 20) && (dumpcont.length() < 60) && (use_home_dir < 2) && isChrome) {
          // chrome creates dummy html file with mostly no content
          // problem running chrome from /tmp directory, lets try work from home directory
-
-         chrome_tmp_workaround = true;
+         R__LOG_INFO(WebGUILog()) << "Use home directory for running chrome in batch, set TMPDIR for preferable temp directory";
+         chrome_tmp_workaround = use_home_dir = 2;
          goto try_again;
       }
 
@@ -1411,7 +1571,8 @@ try_again:
             if ((p1 != std::string::npos) && (p2 != std::string::npos) && (p1 < p2)) {
                if (p2 - p1 > 10) {
                   ofs << dumpcont.substr(p1 + 5, p2 - p1 + 1);
-                  ::Info("ProduceImages", "Image file %s size %d bytes has been created", fnames[n].c_str(), (int) (p2 - p1 + 1));
+                  if (showinfo)
+                     ::Info("ProduceImages", "Image file %s size %d bytes has been created", fnames[n].c_str(), (int) (p2 - p1 + 1));
                } else {
                   ::Error("ProduceImages", "Failure producing %s", fnames[n].c_str());
                }
@@ -1430,7 +1591,8 @@ try_again:
                   auto binary = TBase64::Decode(base64.c_str());
                   std::ofstream ofs(fnames[n], std::ios::binary);
                   ofs.write(binary.Data(), binary.Length());
-                  ::Info("ProduceImages", "Image file %s size %d bytes has been created", fnames[n].c_str(), (int) binary.Length());
+                  if (showinfo)
+                     ::Info("ProduceImages", "Image file %s size %d bytes has been created", fnames[n].c_str(), (int) binary.Length());
                }
             } else {
                ::Error("ProduceImages", "Failure producing %s", fnames[n].c_str());

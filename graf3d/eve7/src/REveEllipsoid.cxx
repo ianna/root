@@ -19,7 +19,7 @@
 
 #include <cassert>
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -92,7 +92,7 @@ TClass* REveEllipsoid::ProjectedClass(const REveProjection*) const
 ////////////////////////////////////////////////////////////////////////////////
 /// Fill core part of JSON representation.
 
-Int_t REveEllipsoid::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveEllipsoid::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveStraightLineSet::WriteCoreJson(j, rnr_offset);
 
@@ -147,7 +147,8 @@ void REveEllipsoidProjected::DrawArchProjected(float phiStart, float phiEnd, flo
 float REveEllipsoidProjected::GetEllipseSurface (const REveVector& v1, const REveVector& v2)
 {
    REveEllipsoid&     orig  = * dynamic_cast<REveEllipsoid*>(fProjectable);
-   REveTrans *    trans = orig.PtrMainTrans(kFALSE);
+   REveTrans mt;
+   const REveTrans *trans = fManager->GetModelTrans(&orig, mt);
    REveProjection&  proj  = * fManager->GetProjection();
 
    // project center of ellipse
@@ -244,7 +245,8 @@ void REveEllipsoidProjected::UpdateProjection()
    REveProjection&      proj = * fManager->GetProjection();
    REveEllipsoid& orig = * dynamic_cast<REveEllipsoid*>(fProjectable);
 
-   REveTrans *trans = orig.PtrMainTrans(kFALSE);
+   REveTrans mt;
+   const REveTrans *trans = fManager->GetModelTrans(&orig, mt);
 
    // Lines
    Int_t num_lines = (int)fArchPnts.size();
@@ -293,7 +295,7 @@ void REveEllipsoidProjected::UpdateProjection()
 ////////////////////////////////////////////////////////////////////////////////
 /// Fill core part of JSON representation.
 
-Int_t REveEllipsoidProjected::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveEllipsoidProjected::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveStraightLineSet::WriteCoreJson(j, rnr_offset);
 

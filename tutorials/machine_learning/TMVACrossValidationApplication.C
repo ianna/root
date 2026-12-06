@@ -11,8 +11,8 @@
 /// - Package   : TMVA
 /// - Root Macro: TMVACrossValidationApplication
 ///
-/// \macro_output
 /// \macro_code
+/// \macro_output
 /// \author Kim Albertsson (adapted from code originally by Andreas Hoecker)
 
 #include <cstdlib>
@@ -164,7 +164,7 @@ int TMVACrossValidationApplication()
 
 //
 // This is used if the macro is compiled. If run through ROOT with
-// `root -l -b -q MACRO.C` or similar it is unused.
+// `root -b -q MACRO.C` or similar it is unused.
 //
 int main(int argc, char **argv)
 {

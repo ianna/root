@@ -85,7 +85,7 @@ observable snapshots are stored in the dataset.
 #include "TMath.h"
 #include "TTree.h"
 
-#include "RooFormula.h"
+#include "RooFormulaUtils.h"
 #include "RooFormulaVar.h"
 #include "RooCmdConfig.h"
 #include "RooAbsRealLValue.h"
@@ -99,7 +99,6 @@ observable snapshots are stored in the dataset.
 #include "RooDataSet.h"
 #include "RooCompositeDataStore.h"
 #include "RooCategory.h"
-#include "RooTrace.h"
 #include "RooUniformBinning.h"
 #include "RooSimultaneous.h"
 
@@ -150,8 +149,6 @@ RooAbsData::StorageType RooAbsData::getDefaultStorageType( )
 
 RooAbsData::RooAbsData() : storageType(defaultStorageType)
 {
-
-  RooTrace::create(this) ;
 }
 
 void RooAbsData::initializeVars(RooArgSet const& vars)
@@ -185,7 +182,6 @@ void RooAbsData::initializeVars(RooArgSet const& vars)
 RooAbsData::RooAbsData(RooStringView name, RooStringView title, const RooArgSet& vars, RooAbsDataStore* dstore) :
   TNamed(name,title),
   _vars("Dataset Variables"),
-  _cachedVars("Cached Variables"),
   _dstore(dstore)
 {
    if (dynamic_cast<RooTreeDataStore *>(dstore)) {
@@ -199,8 +195,6 @@ RooAbsData::RooAbsData(RooStringView name, RooStringView title, const RooArgSet&
    initializeVars(vars);
 
    _namePtr = RooNameReg::instance().constPtr(GetName()) ;
-
-   RooTrace::create(this);
 }
 
 void RooAbsData::copyImpl(const RooAbsData &other, const char *newName)
@@ -246,12 +240,9 @@ void RooAbsData::copyImpl(const RooAbsData &other, const char *newName)
 
 RooAbsData::RooAbsData(const RooAbsData &other, const char *newName)
    : TNamed{newName ? newName : other.GetName(), other.GetTitle()},
-     RooPrintable{other},
-     _cachedVars{"Cached Variables"}
+     RooPrintable{other}
 {
    copyImpl(other, newName);
-
-   RooTrace::create(this);
 }
 
 RooAbsData &RooAbsData::operator=(const RooAbsData &other)
@@ -285,8 +276,6 @@ RooAbsData::~RooAbsData()
   for (auto& item : _ownedComponents) {
     delete item.second;
   }
-
-  RooTrace::destroy(this) ;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -340,38 +329,6 @@ const RooArgSet* RooAbsData::get(Int_t index) const
 {
   checkInit() ;
   return _dstore->get(index) ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Internal method -- Cache given set of functions with data
-
-void RooAbsData::cacheArgs(const RooAbsArg* cacheOwner, RooArgSet& varSet, const RooArgSet* nset, bool skipZeroWeights)
-{
-  _dstore->cacheArgs(cacheOwner,varSet,nset,skipZeroWeights) ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Internal method -- Remove cached function values
-
-void RooAbsData::resetCache()
-{
-  _dstore->resetCache() ;
-  _cachedVars.removeAll() ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Internal method -- Attach dataset copied with cache contents to copied instances of functions
-
-void RooAbsData::attachCache(const RooAbsArg* newOwner, const RooArgSet& cachedVars)
-{
-  _dstore->attachCache(newOwner, cachedVars) ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-void RooAbsData::setArgStatus(const RooArgSet& set, bool active)
-{
-  _dstore->setArgStatus(set,active) ;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -473,10 +430,7 @@ RooFit::OwningPtr<RooAbsData> RooAbsData::reduce(const RooCmdArg& arg1,const Roo
 
 RooFit::OwningPtr<RooAbsData> RooAbsData::reduce(const char* cut) const
 {
-  RooFormulaVar cutVar(cut,cut,*get()) ;
-  auto ret = reduceEng(*get(),&cutVar,nullptr,0,std::numeric_limits<std::size_t>::max()) ;
-  ret->copyGlobalObservables(*this);
-  return RooFit::makeOwningPtr(std::move(ret));
+  return reduce(RooFormulaVar{cut,cut,*get()});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -882,9 +836,9 @@ double RooAbsData::moment(const RooRealVar& var, double order, double offset, co
   }
 
   // Setup RooFormulaVar for cutSpec if it is present
-  std::unique_ptr<RooFormula> select;
+  std::unique_ptr<RooFormulaEvaluator> select;
   if (cutSpec) {
-    select = std::make_unique<RooFormula>("select",cutSpec,*get());
+     select = RooFormulaUtils::makeFormulaEvaluator("select", cutSpec, *get());
   }
 
 
@@ -892,7 +846,8 @@ double RooAbsData::moment(const RooRealVar& var, double order, double offset, co
   ROOT::Math::KahanSum<double> sum;
   for(int index= 0; index < numEntries(); index++) {
     const RooArgSet* vars = get(index) ;
-    if (select && select->eval()==0) continue ;
+    if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0)
+       continue;
     if (cutRange && vars->allInRange(cutRange)) continue ;
 
     sum += weight() * std::pow(varPtr->getVal() - offset,order);
@@ -937,8 +892,9 @@ double RooAbsData::corrcov(const RooRealVar &x, const RooRealVar &y, const char*
   }
 
   // Setup RooFormulaVar for cutSpec if it is present
-  std::unique_ptr<RooFormula> select;
-  if (cutSpec) select = std::make_unique<RooFormula>("select",cutSpec,*get());
+  std::unique_ptr<RooFormulaEvaluator> select;
+  if (cutSpec)
+     select = RooFormulaUtils::makeFormulaEvaluator("select", cutSpec, *get());
 
   // Calculate requested moment
   double xysum(0);
@@ -949,7 +905,8 @@ double RooAbsData::corrcov(const RooRealVar &x, const RooRealVar &y, const char*
   const RooArgSet* vars ;
   for(int index= 0; index < numEntries(); index++) {
     vars = get(index) ;
-    if (select && select->eval()==0) continue ;
+    if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0)
+       continue;
     if (cutRange && vars->allInRange(cutRange)) continue ;
 
     xysum += weight()*xdata->getVal()*ydata->getVal() ;
@@ -1000,7 +957,8 @@ RooFit::OwningPtr<TMatrixDSym> RooAbsData::corrcovMatrix(const RooArgList& vars,
   }
 
   // Setup RooFormulaVar for cutSpec if it is present
-  std::unique_ptr<RooFormula> select = cutSpec ? std::make_unique<RooFormula>("select",cutSpec,*get()) : nullptr;
+  std::unique_ptr<RooFormulaEvaluator> select =
+     cutSpec ? RooFormulaUtils::makeFormulaEvaluator("select", cutSpec, *get()) : nullptr;
 
   TMatrixDSym xysum(varList.size()) ;
   std::vector<double> xsum(varList.size()) ;
@@ -1009,7 +967,8 @@ RooFit::OwningPtr<TMatrixDSym> RooAbsData::corrcovMatrix(const RooArgList& vars,
   // Calculate <x_i> and <x_i y_j>
   for(int index= 0; index < numEntries(); index++) {
     const RooArgSet* dvars = get(index) ;
-    if (select && select->eval()==0) continue ;
+    if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0)
+       continue;
     if (cutRange && dvars->allInRange(cutRange)) continue ;
 
     for(std::size_t iX = 0; iX < varList.size(); ++iX) {
@@ -1228,7 +1187,7 @@ RooPlot* RooAbsData::statOn(RooPlot* frame, const char* what, const char *label,
   // create the box and set its options
   TPaveText *box= new TPaveText(xmin,ymax,xmax,ymin,"BRNDC");
   if(!box) return nullptr;
-  box->SetName(Form("%s_statBox",GetName())) ;
+  box->SetName((std::string{GetName()} + "_statBox").c_str());
   box->SetFillColor(0);
   box->SetBorderSize(1);
   box->SetTextAlign(12);
@@ -1310,13 +1269,9 @@ TH1 *RooAbsData::fillHistogram(TH1 *hist, const RooArgList &plotVars, const char
   }
 
   // Create selection formula if selection cuts are specified
-  std::unique_ptr<RooFormula> select;
+  std::unique_ptr<RooFormulaEvaluator> select;
   if (cuts != nullptr && strlen(cuts) > 0) {
-    select = std::make_unique<RooFormula>(cuts, cuts, _vars, false);
-    if (!select || !select->ok()) {
-      coutE(InputArguments) << ClassName() << "::" << GetName() << ":fillHistogram: invalid cuts \"" << cuts << "\"" << std::endl;
-      return nullptr;
-    }
+     select = RooFormulaUtils::makeFormulaEvaluator(cuts, cuts, _vars);
   }
 
   // Lookup each of the variables we are binning in our tree variables
@@ -1357,10 +1312,9 @@ TH1 *RooAbsData::fillHistogram(TH1 *hist, const RooArgList &plotVars, const char
     get(i);
 
     // Apply expression based selection criteria
-    if (select && select->eval()==0) {
-      continue ;
+    if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0) {
+       continue;
     }
-
 
     // Apply range based selection criteria
     bool selectByRange = true ;
@@ -1482,15 +1436,16 @@ SplittingSetup initSplit(RooAbsData const &data, RooAbsCategory const &splitCat)
    return setup;
 }
 
-RooFit::OwningPtr<TList> splitImpl(RooAbsData const &data, const RooAbsCategory &cloneCat, bool createEmptyDataSets,
-                                   std::function<std::unique_ptr<RooAbsData>(const char *label)> createEmptyData)
+std::vector<std::unique_ptr<RooAbsData>>
+splitImpl(RooAbsData const &data, const RooAbsCategory &cloneCat, bool createEmptyDataSets,
+          std::function<std::unique_ptr<RooAbsData>(const char *label)> createEmptyData)
 {
-   auto dsetList = std::make_unique<TList>();
+   std::vector<std::unique_ptr<RooAbsData>> dsetList;
 
    // If createEmptyDataSets is true, prepopulate with empty sets corresponding to all states
    if (createEmptyDataSets) {
       for (const auto &nameIdx : cloneCat) {
-         dsetList->Add(createEmptyData(nameIdx.first.c_str()).release());
+         dsetList.emplace_back(createEmptyData(nameIdx.first.c_str()).release());
       }
    }
 
@@ -1499,10 +1454,13 @@ RooFit::OwningPtr<TList> splitImpl(RooAbsData const &data, const RooAbsCategory 
    // Loop over dataset and copy event to matching subset
    for (int i = 0; i < data.numEntries(); ++i) {
       const RooArgSet *row = data.get(i);
-      auto subset = static_cast<RooAbsData *>(dsetList->FindObject(cloneCat.getCurrentLabel()));
+      auto found = std::find_if(dsetList.begin(), dsetList.end(), [&](auto const &item) {
+         return strcmp(item->GetName(), cloneCat.getCurrentLabel()) == 0;
+      });
+      RooAbsData *subset = found != dsetList.end() ? found->get() : nullptr;
       if (!subset) {
-         subset = createEmptyData(cloneCat.getCurrentLabel()).release();
-         dsetList->Add(subset);
+         dsetList.emplace_back(createEmptyData(cloneCat.getCurrentLabel()));
+         subset = dsetList.back().get();
       }
 
       // For datasets with weight errors or sumW2, the interface to fill
@@ -1514,7 +1472,7 @@ RooFit::OwningPtr<TList> splitImpl(RooAbsData const &data, const RooAbsCategory 
       }
    }
 
-   return RooFit::makeOwningPtr(std::move(dsetList));
+   return dsetList;
 }
 
 } // namespace
@@ -1534,21 +1492,46 @@ RooFit::OwningPtr<TList> splitImpl(RooAbsData const &data, const RooAbsCategory 
  * channel depends on. This is much faster in case of many channels, and the
  * resulting sub-datasets don't waste memory for unused columns.
  *
+ * \throws `std::runtime_error` if an error occurs.
+ *
  * \param splitCat The categorical variable used for splitting the dataset.
  * \param createEmptyDataSets Flag indicating whether to create empty datasets
  *                            for missing categories (`false` by default).
  *
- * \return An owning pointer to a TList of subsets of the dataset.
- *         Returns `nullptr` if an error occurs.
+ * \return Subsets of the dataset.
+ *
+ * \note **Backwards compatibility:**
+ * In releases before ROOT 6.38.00, this function returned a `TList*`. If you
+ * still need a `TList*`, you can convert the return value with a small helper:
+ *
+ * ```cpp
+ * TList *splitsToTList(std::vector<std::unique_ptr<RooAbsData>> &&vec) {
+ *     auto *tlist = new TList;
+ *     for (auto &d : vec)
+ *         tlist->Add(d.release());
+ *     return tlist;
+ * }
+ *
+ * // Example usage:
+ * TList *splits = splitsToTList(data->split(*category));
+ * // ... do something with splits ...
+ * splits->Delete();
+ * delete splits;
+ * ```
+ *
+ * This way, you can continue to work with `TList` while adopting the new
+ * `std::vector<std::unique_ptr<RooAbsData>>` API over time, which ensures
+ * automatic cleanup of resources.
  */
 
-RooFit::OwningPtr<TList> RooAbsData::split(const RooAbsCategory &splitCat, bool createEmptyDataSets) const
+std::vector<std::unique_ptr<RooAbsData>>
+RooAbsData::split(const RooAbsCategory &splitCat, bool createEmptyDataSets) const
 {
    SplittingSetup setup = initSplit(*this, splitCat);
 
    // Something went wrong
    if (!setup.cloneCat)
-      return nullptr;
+      throw std::runtime_error("runtime error in RooAbsData::split");
 
    auto createEmptyData = [&](const char *label) -> std::unique_ptr<RooAbsData> {
       return std::unique_ptr<RooAbsData>{
@@ -1567,14 +1550,16 @@ RooFit::OwningPtr<TList> RooAbsData::split(const RooAbsCategory &splitCat, bool 
  * only contain variables that the pdf for the corresponding channel depends
  * on.
  *
+ * \throws `std::runtime_error` if an error occurs.
+ *
  * \param simPdf The simultaneous pdf used for splitting the dataset.
  * \param createEmptyDataSets Flag indicating whether to create empty datasets
  *                            for missing categories (`false` by default).
  *
- * \return An owning pointer to a TList of subsets of the dataset.
- *         Returns `nullptr` if an error occurs.
+ * \return Subsets of the dataset.
  */
-RooFit::OwningPtr<TList> RooAbsData::split(const RooSimultaneous &simPdf, bool createEmptyDataSets) const
+std::vector<std::unique_ptr<RooAbsData>>
+RooAbsData::split(const RooSimultaneous &simPdf, bool createEmptyDataSets) const
 {
    auto &splitCat = const_cast<RooAbsCategoryLValue &>(simPdf.indexCat());
 
@@ -1582,7 +1567,7 @@ RooFit::OwningPtr<TList> RooAbsData::split(const RooSimultaneous &simPdf, bool c
 
    // Something went wrong
    if (!setup.cloneCat)
-      return nullptr;
+      throw std::runtime_error("runtime error in RooAbsData::split");
 
    // Get the observables for a given pdf in the RooSimultaneous, or an empty
    // RooArgSet if no pdf is set
@@ -1790,7 +1775,7 @@ RooPlot* RooAbsData::plotOn(RooPlot* frame, const RooLinkedList& argList) const
 
   RooPlot* ret ;
   if (!asymCat && !effCat) {
-    ret = plotOn(frame,o) ;
+    ret = plotOnImpl(frame,o) ;
   } else if (asymCat) {
     ret = plotAsymOn(frame,*asymCat,o) ;
   } else {
@@ -1833,7 +1818,7 @@ RooPlot* RooAbsData::plotOn(RooPlot* frame, const RooLinkedList& argList) const
 ///
 /// The drawOptions are passed to the TH1::Draw() method.
 /// \see RooAbsData::plotOn(RooPlot*,const RooLinkedList&) const
-RooPlot *RooAbsData::plotOn(RooPlot *frame, PlotOpt o) const
+RooPlot *RooAbsData::plotOnImpl(RooPlot *frame, PlotOpt o) const
 {
   if(nullptr == frame) {
     coutE(Plotting) << ClassName() << "::" << GetName() << ":plotOn: frame is null" << std::endl;
@@ -1939,6 +1924,40 @@ RooPlot *RooAbsData::plotOn(RooPlot *frame, PlotOpt o) const
   return frame;
 }
 
+RooHist *RooAbsData::createAndFillRooHist(RooAbsData const &absData, RooPlot const &frame, RooAbsRealLValue const &var,
+                              std::string cuts1, std::string cuts2, RooAbsData::PlotOpt opt, bool efficiency,
+                              double scaleFactor)
+{
+   // create and fill temporary histograms of this variable for each state
+   std::string hist1Name = std::string{absData.GetName()} + "_plot_1";
+   std::string hist2Name = std::string{absData.GetName()} + "_plot_2";
+   std::unique_ptr<TH1> hist1;
+   std::unique_ptr<TH1> hist2;
+
+   if (opt.bins) {
+      hist1.reset(var.createHistogram(hist1Name.c_str(), "Events", *opt.bins));
+      hist2.reset(var.createHistogram(hist2Name.c_str(), "Events", *opt.bins));
+   } else {
+      auto &axis = *frame.GetXaxis();
+      hist1.reset(var.createHistogram(hist1Name.c_str(), "Events", axis.GetXmin(), axis.GetXmax(), frame.GetNbinsX()));
+      hist2.reset(var.createHistogram(hist2Name.c_str(), "Events", axis.GetXmin(), axis.GetXmax(), frame.GetNbinsX()));
+   }
+
+   if (opt.cuts && strlen(opt.cuts)) {
+      std::string cuts = opt.cuts;
+      cuts1 += "&&(" + cuts + ")";
+      cuts2 += "&&(" + cuts + ")";
+   }
+
+   if (!absData.fillHistogram(hist1.get(), RooArgList(var), cuts1.c_str(), opt.cutRange) ||
+       !absData.fillHistogram(hist2.get(), RooArgList(var), cuts2.c_str(), opt.cutRange)) {
+      return nullptr;
+   }
+
+   // convert this histogram to a RooHist object on the heap
+   return new RooHist(*hist1, *hist2, 0, 1, opt.etype, opt.xErrorSize, efficiency, scaleFactor);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 /// Create and fill a histogram with the asymmetry N[+] - N[-] / ( N[+] + N[-] ),
 /// where N(+/-) is the number of data points with asymCat=+1 and asymCat=-1
@@ -1966,48 +1985,14 @@ RooPlot* RooAbsData::plotAsymOn(RooPlot* frame, const RooAbsCategoryLValue& asym
     return nullptr;
   }
 
-  // create and fill temporary histograms of this variable for each state
-  std::string hist1Name(GetName());
-  std::string hist2Name(GetName());
-  hist1Name += "_plot1";
-  std::unique_ptr<TH1> hist1;
-  std::unique_ptr<TH1> hist2;
-  hist2Name += "_plot2";
-
-  if (o.bins) {
-    hist1.reset( var->createHistogram(hist1Name.c_str(), "Events", *o.bins) );
-    hist2.reset( var->createHistogram(hist2Name.c_str(), "Events", *o.bins) );
-  } else {
-    hist1.reset( var->createHistogram(hist1Name.c_str(), "Events",
-            frame->GetXaxis()->GetXmin(), frame->GetXaxis()->GetXmax(),
-            frame->GetNbinsX()) );
-    hist2.reset( var->createHistogram(hist2Name.c_str(), "Events",
-            frame->GetXaxis()->GetXmin(), frame->GetXaxis()->GetXmax(),
-            frame->GetNbinsX()) );
+  std::string catName = asymCat.GetName();
+  RooHist *graph =
+     createAndFillRooHist(*this, *frame, *var, "(" + catName + ">0)", "(" + catName + "<0)", o, false, o.scaleFactor);
+  if (graph == nullptr) {
+     coutE(Plotting) << ClassName() << "::" << GetName() << ":plotAsymOn: createHistogram() failed" << std::endl;
+     return nullptr;
   }
-
-  assert(hist1 && hist2);
-
-  std::string cuts1;
-  std::string cuts2;
-  if (o.cuts && strlen(o.cuts)) {
-    cuts1 = Form("(%s)&&(%s>0)",o.cuts,asymCat.GetName());
-    cuts2 = Form("(%s)&&(%s<0)",o.cuts,asymCat.GetName());
-  } else {
-    cuts1 = Form("(%s>0)",asymCat.GetName());
-    cuts2 = Form("(%s<0)",asymCat.GetName());
-  }
-
-  if(! fillHistogram(hist1.get(), RooArgList(*var),cuts1.c_str(),o.cutRange) ||
-     ! fillHistogram(hist2.get(), RooArgList(*var),cuts2.c_str(),o.cutRange)) {
-    coutE(Plotting) << ClassName() << "::" << GetName()
-    << ":plotAsymOn: createHistogram() failed" << std::endl;
-    return nullptr;
-  }
-
-  // convert this histogram to a RooHist object on the heap
-  RooHist *graph= new RooHist(*hist1,*hist2,0,1,o.etype,o.xErrorSize,false,o.scaleFactor);
-  graph->setYAxisLabel(Form("Asymmetry in %s",asymCat.GetName())) ;
+  graph->setYAxisLabel((std::string{"Asymmetry in "} + asymCat.GetName()).c_str());
 
   // initialize the frame's normalization setup, if necessary
   frame->updateNormVars(_vars);
@@ -2016,14 +2001,15 @@ RooPlot* RooAbsData::plotAsymOn(RooPlot* frame, const RooAbsCategoryLValue& asym
   if (o.histName) {
     graph->SetName(o.histName) ;
   } else {
-    std::string hname{Form("h_%s_Asym[%s]",GetName(),asymCat.GetName())};
-    if (o.cutRange && strlen(o.cutRange)>0) {
-      hname += Form("_CutRange[%s]",o.cutRange);
+     std::stringstream hname;
+     hname << "h_" << GetName() << "_Asym[" << asymCat.GetName() << "]";
+     if (o.cutRange && strlen(o.cutRange) > 0) {
+        hname << "_CutRange[" << o.cutRange << "]";
     }
     if (o.cuts && strlen(o.cuts)>0) {
-      hname += Form("_Cut[%s]",o.cuts);
+       hname << "_Cut[" << o.cuts << "]";
     }
-    graph->SetName(hname.c_str()) ;
+    graph->SetName(hname.str().c_str());
   }
 
   // add the RooHist to the specified plot
@@ -2059,48 +2045,16 @@ RooPlot* RooAbsData::plotEffOn(RooPlot* frame, const RooAbsCategoryLValue& effCa
     return nullptr;
   }
 
-  // create and fill temporary histograms of this variable for each state
-  std::string hist1Name(GetName());
-  std::string hist2Name(GetName());
-  hist1Name += "_plot1";
-  std::unique_ptr<TH1> hist1;
-  std::unique_ptr<TH1> hist2;
-  hist2Name += "_plot2";
+  std::string catName = effCat.GetName();
+  RooHist *graph =
+     createAndFillRooHist(*this, *frame, *var, "(" + catName + "==1)", "(" + catName + "==0)", o, true, 1.0);
 
-  if (o.bins) {
-    hist1.reset( var->createHistogram(hist1Name.c_str(), "Events", *o.bins) );
-    hist2.reset( var->createHistogram(hist2Name.c_str(), "Events", *o.bins) );
-  } else {
-    hist1.reset( var->createHistogram(hist1Name.c_str(), "Events",
-            frame->GetXaxis()->GetXmin(), frame->GetXaxis()->GetXmax(),
-            frame->GetNbinsX()) );
-    hist2.reset( var->createHistogram(hist2Name.c_str(), "Events",
-            frame->GetXaxis()->GetXmin(), frame->GetXaxis()->GetXmax(),
-            frame->GetNbinsX()) );
+  if (graph == nullptr) {
+     coutE(Plotting) << ClassName() << "::" << GetName() << ":plotEffOn: createHistogram() failed" << std::endl;
+     return nullptr;
   }
 
-  assert(hist1 && hist2);
-
-  std::string cuts1;
-  std::string cuts2;
-  if (o.cuts && strlen(o.cuts)) {
-    cuts1 = Form("(%s)&&(%s==1)",o.cuts,effCat.GetName());
-    cuts2 = Form("(%s)&&(%s==0)",o.cuts,effCat.GetName());
-  } else {
-    cuts1 = Form("(%s==1)",effCat.GetName());
-    cuts2 = Form("(%s==0)",effCat.GetName());
-  }
-
-  if(! fillHistogram(hist1.get(), RooArgList(*var),cuts1.c_str(),o.cutRange) ||
-     ! fillHistogram(hist2.get(), RooArgList(*var),cuts2.c_str(),o.cutRange)) {
-    coutE(Plotting) << ClassName() << "::" << GetName()
-    << ":plotEffOn: createHistogram() failed" << std::endl;
-    return nullptr;
-  }
-
-  // convert this histogram to a RooHist object on the heap
-  RooHist *graph= new RooHist(*hist1,*hist2,0,1,o.etype,o.xErrorSize,true);
-  graph->setYAxisLabel(Form("Efficiency of %s=%s", effCat.GetName(), effCat.lookupName(1).c_str()));
+  graph->setYAxisLabel(("Efficiency of " + catName + "=" + effCat.lookupName(1)).c_str());
 
   // initialize the frame's normalization setup, if necessary
   frame->updateNormVars(_vars);
@@ -2109,12 +2063,12 @@ RooPlot* RooAbsData::plotEffOn(RooPlot* frame, const RooAbsCategoryLValue& effCa
   if (o.histName) {
     graph->SetName(o.histName) ;
   } else {
-      std::string hname(Form("h_%s_Eff[%s]",GetName(),effCat.GetName())) ;
-    if (o.cutRange && strlen(o.cutRange)>0) {
-      hname += Form("_CutRange[%s]",o.cutRange);
+     std::string hname = "h_" + std::string{GetName()} + "_Eff[" + catName + "]";
+     if (o.cutRange && strlen(o.cutRange) > 0) {
+        hname += "_CutRange[" + std::string{o.cutRange} + " ]";
     }
     if (o.cuts && strlen(o.cuts)>0) {
-      hname += Form("_Cut[%s]",o.cuts);
+       hname += "_Cut[" + std::string{o.cuts} + " ]";
     }
     graph->SetName(hname.c_str()) ;
   }
@@ -2247,85 +2201,6 @@ bool RooAbsData::getRange(const RooAbsRealLValue& var, double& lowest, double& h
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Prepare dataset for use with cached constant terms listed in
-/// 'cacheList' of expression 'arg'. Deactivate tree branches
-/// for any dataset observable that is either not used at all,
-/// or is used exclusively by cached branch nodes.
-
-void RooAbsData::optimizeReadingWithCaching(RooAbsArg& arg, const RooArgSet& cacheList, const RooArgSet& keepObsList)
-{
-  RooArgSet pruneSet ;
-
-  // Add unused observables in this dataset to pruneSet
-  pruneSet.add(*get()) ;
-  std::unique_ptr<RooArgSet> usedObs{arg.getObservables(*this)};
-  pruneSet.remove(*usedObs,true,true) ;
-
-  // Add observables exclusively used to calculate cached observables to pruneSet
-  for(auto * var : *get()) {
-    if (allClientsCached(var,cacheList)) {
-      pruneSet.add(*var) ;
-    }
-  }
-
-
-  if (!pruneSet.empty()) {
-
-    // Go over all used observables and check if any of them have parameterized
-    // ranges in terms of pruned observables. If so, remove those observable
-    // from the pruning list
-    for(auto const* rrv : dynamic_range_cast<RooRealVar*>(*usedObs)) {
-      if (rrv && !rrv->getBinning().isShareable()) {
-        RooArgSet depObs ;
-        RooAbsReal* loFunc = rrv->getBinning().lowBoundFunc() ;
-        RooAbsReal* hiFunc = rrv->getBinning().highBoundFunc() ;
-        if (loFunc) {
-          loFunc->leafNodeServerList(&depObs,nullptr,true) ;
-        }
-        if (hiFunc) {
-          hiFunc->leafNodeServerList(&depObs,nullptr,true) ;
-        }
-        if (!depObs.empty()) {
-          pruneSet.remove(depObs,true,true) ;
-        }
-      }
-    }
-  }
-
-
-  // Remove all observables in keep list from prune list
-  pruneSet.remove(keepObsList,true,true) ;
-
-  if (!pruneSet.empty()) {
-
-    // Deactivate tree branches here
-    cxcoutI(Optimization) << "RooTreeData::optimizeReadingForTestStatistic(" << GetName() << "): Observables " << pruneSet
-             << " in dataset are either not used at all, orserving exclusively p.d.f nodes that are now cached, disabling reading of these observables for TTree" << std::endl ;
-    setArgStatus(pruneSet,false) ;
-  }
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Utility function that determines if all clients of object 'var'
-/// appear in given list of cached nodes.
-
-bool RooAbsData::allClientsCached(RooAbsArg* var, const RooArgSet& cacheList)
-{
-  bool ret(true);
-  bool anyClient(false);
-
-  for (const auto client : var->valueClients()) {
-    anyClient = true ;
-    if (!cacheList.find(client->GetName())) {
-      // If client is not cached recurse
-      ret &= allClientsCached(client,cacheList) ;
-    }
-  }
-
-  return anyClient?ret:false ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 
 void RooAbsData::attachBuffers(const RooArgSet& extObs)
 {
@@ -2393,13 +2268,6 @@ void RooAbsData::checkInit() const
 void RooAbsData::Draw(Option_t* option)
 {
   if (_dstore) _dstore->Draw(option) ;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-bool RooAbsData::hasFilledCache() const
-{
-  return _dstore->hasFilledCache() ;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2546,7 +2414,9 @@ TH2F *RooAbsData::createHistogram(const RooAbsRealLValue &var1, const RooAbsReal
                                   const char *name) const
 {
    checkInit();
-   return createHistogram(var1, var2, var1.getBins(), var2.getBins(), cuts, name);
+   const int nBins1 = var1.getBins()!=0 ? var1.getBins() : RooAbsRealLValue::DefaultNBins;
+   const int nBins2 = var2.getBins()!=0 ? var2.getBins() : RooAbsRealLValue::DefaultNBins;
+   return createHistogram(var1, var2, nBins1, nBins2, cuts, name);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2602,19 +2472,17 @@ TH2F *RooAbsData::createHistogram(const RooAbsRealLValue &var1, const RooAbsReal
    }
 
    // Create selection formula if selection cuts are specified
-   std::unique_ptr<RooFormula> select;
+   std::unique_ptr<RooFormulaEvaluator> select;
    if (nullptr != cuts && strlen(cuts)) {
-      select = std::make_unique<RooFormula>(cuts, cuts, _vars);
-      if (!select->ok()) {
-         return nullptr;
-      }
+      select = RooFormulaUtils::makeFormulaEvaluator(cuts, cuts, _vars);
    }
 
-   const std::string histName = std::string{GetName()} + "_" + name  + "_" + Form("%08x", counter++);
+   std::stringstream histName;
+   histName << GetName() << "_" << name << "_" << std::setw(8) << std::setfill('0') << std::hex << counter++;
 
    // create the histogram
    auto *histogram =
-      new TH2F(histName.c_str(), "Events", nx, var1.getMin(), var1.getMax(), ny, var2.getMin(), var2.getMax());
+      new TH2F(histName.str().c_str(), "Events", nx, var1.getMin(), var1.getMax(), ny, var2.getMin(), var2.getMax());
    if (!histogram) {
       coutE(DataHandling) << GetName() << "::createHistogram: unable to create a new histogram" << std::endl;
       return nullptr;
@@ -2625,7 +2493,7 @@ TH2F *RooAbsData::createHistogram(const RooAbsRealLValue &var1, const RooAbsReal
    for (int i = 0; i < nevent; ++i) {
       get(i);
 
-      if (select && select->eval() == 0)
+      if (select && RooFormulaUtils::evalFormula(*select, _vars) == 0)
          continue;
       histogram->Fill(plotVarX->getVal(), plotVarY->getVal(), weight());
    }

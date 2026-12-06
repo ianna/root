@@ -12,10 +12,10 @@
 #include "ROOT/REveRGBAPalette.hxx"
 
 #include "TColor.h"
+#include "TVirtualX.h"
 #include "TStyle.h"
 #include "TMath.h"
-#include <nlohmann/json.hpp>
-
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -29,7 +29,6 @@ Flag fFixColorRange: specifies how the palette is mapped to signal values:
   - false - MinValue -> MaxValue
 */
 
-ClassImp(REveRGBAPalette);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor.
@@ -275,7 +274,7 @@ void REveRGBAPalette::SetDefaultColor(Color_t ci)
 
 void REveRGBAPalette::SetDefaultColorPixel(Pixel_t pix)
 {
-   SetDefaultColor(Color_t(TColor::GetColor(pix)));
+   SetDefaultColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -304,7 +303,7 @@ void REveRGBAPalette::SetUnderColor(Color_t ci)
 
 void REveRGBAPalette::SetUnderColorPixel(Pixel_t pix)
 {
-   SetUnderColor(Color_t(TColor::GetColor(pix)));
+   SetUnderColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -335,7 +334,7 @@ void REveRGBAPalette::SetOverColor(Color_t ci)
 
 void REveRGBAPalette::SetOverColorPixel(Pixel_t pix)
 {
-   SetOverColor(Color_t(TColor::GetColor(pix)));
+   SetOverColor(Color_t(TVirtualX::Pixel2Number(pix)));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -356,7 +355,7 @@ void REveRGBAPalette::SetOverColorRGBA(UChar_t r, UChar_t g, UChar_t b, UChar_t 
 ////////////////////////////////////////////////////////////////////////////////
 // Prepare streaming information
 //
-Int_t REveRGBAPalette::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveRGBAPalette::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
    j["oAction"] = fOverflowAction;

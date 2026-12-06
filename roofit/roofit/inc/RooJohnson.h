@@ -21,7 +21,7 @@
 
 class RooRealVar;
 
-class RooJohnson final : public RooAbsPdf {
+class RooJohnson : public RooAbsPdf {
 public:
   RooJohnson() {} // NOLINT: not allowed to use = default because of TObject::kIsOnHeap detection, see ROOT-10300
 
@@ -32,7 +32,7 @@ public:
 
   RooJohnson(const RooJohnson& other, const char* newName = nullptr);
 
-  TObject* clone(const char* newname) const override {
+  TObject* clone(const char* newname=nullptr) const override {
     return new RooJohnson(*this,newname);
   }
 

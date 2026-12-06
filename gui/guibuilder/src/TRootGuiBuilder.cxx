@@ -35,6 +35,7 @@
 #include "TRootHelpDialog.h"
 #include "TGListTree.h"
 #include "TImage.h"
+#include "TASUtils.h"
 #include "TGTextEdit.h"
 #include "TGTab.h"
 #include "TGListBox.h"
@@ -212,7 +213,6 @@ static ToolBarData_t gToolBarData[] = {
 };
 
 
-ClassImp(TRootGuiBuilder);
 
 
 TGGC *TRootGuiBuilder::fgBgnd = 0;
@@ -695,7 +695,7 @@ TRootGuiBuilder::TRootGuiBuilder(const TGWindow *p) : TGuiBuilder(),
    AddSection("User's Macros");
    TGShutterItem *item = fShutter->GetItem("User's Macros");
    TGCompositeFrame *cont = (TGCompositeFrame *)item->GetContainer();
-   cont->SetBackgroundColor(TColor::Number2Pixel(18));
+   cont->SetBackgroundColor(TVirtualX::Number2Pixel(18));
 
    TGuiBldAction *act = new TGuiBldAction("TGMainFrame", "Empty Frame",
                                           kGuiBldProj);
@@ -1003,7 +1003,7 @@ void TRootGuiBuilder::AddAction(TGuiBldAction *act, const char *sect)
 
    if (!item) return;
    TGCompositeFrame *cont = (TGCompositeFrame *)item->GetContainer();
-   cont->SetBackgroundColor(TColor::Number2Pixel(18));
+   cont->SetBackgroundColor(TVirtualX::Number2Pixel(18));
 
    const TGPicture *pic = 0;
    if (!act->fPicture) {
@@ -1600,12 +1600,9 @@ Bool_t TRootGuiBuilder::SaveProject(Event_t *event)
    TGMdiFrame *savfr = fMain->GetCurrent();
    if (!savfr) return kFALSE;
 
-   static TImage *img = 0;
+   static std::unique_ptr<TImage> img;
 
-   if (!img) {
-      img = TImage::Create();
-   }
-   img->FromWindow(savfr->GetParent()->GetId());
+   img = TASUtils::FromWindow(savfr->GetParent()->GetId());
 
    TGWindow *root = (TGWindow*)fClient->GetRoot();
    TGFileInfo fi;
@@ -1657,7 +1654,7 @@ Bool_t TRootGuiBuilder::SaveProject(Event_t *event)
 
       savfr->SetName(name.Data());
 
-      AddMacro(fname.Data(), img);
+      AddMacro(fname.Data(), img.get());
       delete main;
    } else {
       Int_t retval;
@@ -1694,7 +1691,7 @@ void TRootGuiBuilder::AddMacro(const char *macro, TImage *img)
    static int i = 0;
    const TGPicture *pic = fClient->GetPicturePool()->GetPicture(
                                        TString::Format("%s;%d", macro, i++),
-                                       img->GetPixmap(),img->GetMask());
+                                       TASUtils::GetPixmap(img), TASUtils::GetMask(img));
    const char *name = gSystem->BaseName(macro);
 
    TGButton *btn = FindActionButton(name, "User's Macros");
@@ -2170,7 +2167,7 @@ ULong_t TRootGuiBuilder::GetBgnd()
    g = 232./255;
    b = 222./255;
 
-   gPixel = TColor::RGB2Pixel(r, g, b);
+   gPixel = TVirtualX::RGB2Pixel(r, g, b);
    return gPixel;
 }
 
@@ -2228,7 +2225,7 @@ ULong_t TRootGuiBuilder::GetPopupBgnd()
    g = 250./255;
    b = 250./255;
 
-   gPixel = TColor::RGB2Pixel(r, g, b);
+   gPixel = TVirtualX::RGB2Pixel(r, g, b);
 
    return gPixel;
 }
@@ -2266,7 +2263,7 @@ ULong_t TRootGuiBuilder::GetPopupHlght()
    g = 120./255;
    b = 222./255;
 
-   gPixel = TColor::RGB2Pixel(r, g, b);
+   gPixel = TVirtualX::RGB2Pixel(r, g, b);
 
    return gPixel;
 }

@@ -14,9 +14,9 @@ namespace and the interaction between the C++ and Python functionalities
 """
 
 
-def _create_distributed_module(parent):
+def _create_distributed_module(parent, experimental: bool = False):
     """
-    Create the ROOT.RDF.Experimental.Distributed python module.
+    Create the ROOT.RDF.Distributed python module.
 
     This module will be injected into the ROOT.RDF namespace.
 
@@ -24,11 +24,11 @@ def _create_distributed_module(parent):
         parent: The ROOT.RDF namespace. Needed to define __package__.
 
     Returns:
-        types.ModuleType: The ROOT.RDF.Experimental.Distributed submodule.
+        types.ModuleType: The ROOT.RDF.Distributed submodule.
     """
-    import DistRDF
+    import ROOT._distrdf
 
-    return DistRDF.create_distributed_module(parent)
+    return ROOT._distrdf.create_distributed_module(parent, experimental)
 
 
 def _rungraphs(distrdf_rungraphs, rdf_rungraphs):
@@ -40,7 +40,7 @@ def _rungraphs(distrdf_rungraphs, rdf_rungraphs):
     def rungraphs(handles):
         # Caveat: we should not call `hasattr` on the result pointer, since
         # this will implicitly trigger the connected computation graph
-        if len(handles) > 0 and "DistRDF" in str(type(handles[0])):
+        if len(handles) > 0 and "_distrdf" in str(type(handles[0])):
             return distrdf_rungraphs(handles)
         else:
             return rdf_rungraphs(handles)
@@ -57,7 +57,7 @@ def _variationsfor(distrdf_variationsfor, rdf_variationsfor):
     def variationsfor(resptr):
         # Caveat: we should not call `hasattr` on the result pointer, since
         # this will implicitly trigger the connected computation graph
-        if "DistRDF" in str(type(resptr)):
+        if "_distrdf" in str(type(resptr)):
             return distrdf_variationsfor(resptr)
         else:
             # Help local VariationsFor with the type of the value held by the result pointer
@@ -67,6 +67,22 @@ def _variationsfor(distrdf_variationsfor, rdf_variationsfor):
             return rdf_variationsfor[inner_type](resptr)
 
     return variationsfor
+
+def _fromspec(distributed_fromspec, local_fromspec):
+    """
+    Create a callable that correctly dispatches either to the local or
+    distributed FromSpec version of the function, depending on whether the "executor"
+    keyword argument is absent or not.
+    """
+
+    def fromspec(jsonfile, *args, **kwargs):
+        
+        if kwargs.get("executor", None) is not None:
+            return distributed_fromspec(jsonfile, *args, **kwargs)
+        else:
+            return local_fromspec(jsonfile, *args, **kwargs)
+
+    return fromspec
 
 
 def _rdataframe(local_rdf, distributed_rdf):
@@ -78,7 +94,7 @@ def _rdataframe(local_rdf, distributed_rdf):
 
     def rdataframe(*args, **kwargs):
         import ROOT
-        from libROOTPythonizations import PyObjRefCounterAsStdAny
+        from ROOT.libROOTPythonizations import PyObjRefCounterAsStdAny
 
         if kwargs.get("executor", None) is not None:
             rdf = distributed_rdf(*args, **kwargs)
@@ -94,3 +110,5 @@ def _rdataframe(local_rdf, distributed_rdf):
         return rdf
 
     return rdataframe
+
+

@@ -31,6 +31,7 @@
 
 #include "Math/GenVector/3DConversions.h"
 
+#include "TMath.h"
 
 #include <algorithm>
 #include <cassert>
@@ -57,7 +58,7 @@ namespace Math {
 
      @ingroup GenVector
 
-     @sa Overview of the @ref GenVector "physics vector library"
+     @see GenVector
   */
 
 class RotationZYX {
@@ -238,14 +239,15 @@ public:
    /**
       Rotation operation on an arbitrary vector v.
       Preconditions:  v must implement methods x(), y(), and z()
-      and the arbitrary vector type must have a constructor taking (x,y,z)
+      and the arbitrary vector type must have a constructor taking (x,y,z). GenVector coordinate systems whose
+      constructors take other coordinates use SetXYZ() instead.
    */
    template <class ForeignVector>
    ForeignVector
    operator() (const  ForeignVector & v) const {
       DisplacementVector3D< Cartesian3D<double> > xyz(v);
       DisplacementVector3D< Cartesian3D<double> > rxyz = operator()(xyz);
-      return ForeignVector ( rxyz.X(), rxyz.Y(), rxyz.Z() );
+      return Impl::MakeFromXYZ<ForeignVector>(rxyz.X(), rxyz.Y(), rxyz.Z());
    }
 
    /**
@@ -318,7 +320,7 @@ private:
    double fTheta;    // Y' rotation angle (pitch) defined in [-PI/2,PI/2]
    double fPsi;      // X'' rotation angle (roll) defined in (-PI,PI]
 
-   static double Pi() { return M_PI; }
+   static double Pi() { return TMath::Pi(); }
 
 };  // RotationZYX
 

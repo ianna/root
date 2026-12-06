@@ -16,6 +16,8 @@ if(NOT GENERATOR_IS_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
   if(NOT CMAKE_C_FLAGS AND NOT CMAKE_CXX_FLAGS AND NOT CMAKE_Fortran_FLAGS)
     set(CMAKE_BUILD_TYPE Release CACHE STRING
       "Specifies the build type on single-configuration generators" FORCE)
+  else()
+    message(WARNING "CMAKE_BUILD_TYPE is not set. Please set it or specify any relevant compilation flag, including optimization level, in CMAKE_CXX_FLAGS.")
   endif()
 endif()
 
@@ -23,7 +25,7 @@ endif()
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _BUILD_TYPE_UPPER)
 
 include(CheckLanguage)
-#---Enable FORTRAN (unfortunatelly is not not possible in all cases)-------------------------------
+#---Enable FORTRAN (unfortunately is not not possible in all cases)-------------------------------
 if(fortran)
   #--Work-around for CMake issue 0009220
   if(DEFINED CMAKE_Fortran_COMPILER AND CMAKE_Fortran_COMPILER MATCHES "^$")
@@ -42,44 +44,39 @@ if(fortran)
       # in a separate process, the result might not be compatible with
       # the C++ compiler, so reset the variable, ...
       unset(CMAKE_Fortran_COMPILER CACHE)
-      # ..., and enable Fortran again, this time prefering compilers
+      # ..., and enable Fortran again, this time preferring compilers
       # compatible to the C++ compiler
       enable_language(Fortran)
     endif()
+  endif()
+  if(NOT CMAKE_Fortran_COMPILER)
+    message(SEND_ERROR "No Fortran compiler found. Please make sure it's installed, or disable ROOT's Fortran features with '-Dfortran=OFF'")
   endif()
 else()
   set(CMAKE_Fortran_COMPILER CMAKE_Fortran_COMPILER-NOTFOUND)
 endif()
 
-#---Enable CUDA if found on the system---
-check_language(CUDA)
-if (CMAKE_CUDA_COMPILER)
-  enable_language(CUDA)
-  if(NOT DEFINED CMAKE_CUDA_STANDARD)
-    set(CMAKE_CUDA_STANDARD ${CMAKE_CXX_STANDARD})
+#---Check CUDA only for requested features ----------------
+if(cuda OR tmva-gpu)
+  check_language(CUDA)
+  if(CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+    if(NOT DEFINED CMAKE_CUDA_STANDARD)
+      set(CMAKE_CUDA_STANDARD ${CMAKE_CXX_STANDARD})
+    endif()
   endif()
 endif()
 
 #----Test if clang setup works----------------------------------------------------------------------
 if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
-  exec_program(${CMAKE_CXX_COMPILER} ARGS "--version 2>&1 | grep version" OUTPUT_VARIABLE _clang_version_info)
+  execute_process(COMMAND ${CMAKE_CXX_COMPILER} "--version 2>&1 | grep version" OUTPUT_VARIABLE _clang_version_info ERROR_VARIABLE _clang_version_info OUTPUT_STRIP_TRAILING_WHITESPACE)
   string(REGEX REPLACE "^.*[ ]version[ ]([0-9]+)\\.[0-9]+.*" "\\1" CLANG_MAJOR "${_clang_version_info}")
   string(REGEX REPLACE "^.*[ ]version[ ][0-9]+\\.([0-9]+).*" "\\1" CLANG_MINOR "${_clang_version_info}")
 
   if(CMAKE_GENERATOR STREQUAL "Ninja")
-    # LLVM/Clang are automatically checking if we are in interactive terminal mode.
-    # We use color output only for Ninja, because Ninja by default is buffering the output,
-    # so Clang disables colors as it is sure whether the output goes to a file or to a terminal.
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fcolor-diagnostics")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fcolor-diagnostics")
-  endif()
-  if(ccache AND CCACHE_VERSION VERSION_LESS "3.2.0")
-    # https://bugzilla.samba.org/show_bug.cgi?id=8118
-    # Call to 'ccache clang' is triggering next warning (valid for ccache 3.1.x, fixed in 3.2):
-    # "clang: warning: argument unused during compilation: '-c"
-    # Adding -Qunused-arguments provides a workaround for the bug.
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Qunused-arguments")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Qunused-arguments")
+    # Since Ninja buffers outputs, the builtin tty colour detection fails
+    # https://github.com/ninja-build/ninja/wiki/FAQ#why-does-my-program-with-colored-output-not-have-color-under-ninja
+    set(CMAKE_COLOR_DIAGNOSTICS ON)
   endif()
 else()
   set(CLANG_MAJOR 0)
@@ -118,13 +115,51 @@ endif()
 include(CheckCXXCompilerFlag)
 include(CheckCCompilerFlag)
 
+#---AR option for deterministic libraries---------------------------------------------
+# This matches the code in HandleLLVMOptions.cmake, in order to ensure consistency,
+# it must be set before any calls to add_library (in particular the plugins and Cling)
+if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+  # RHEL7 has ar and ranlib being non-deterministic by default. The D flag forces determinism,
+  # however only GNU version of ar and ranlib (2.27) have this option.
+  # RHEL DTS7 is also affected by this, which uses GNU binutils 2.28
+  execute_process(COMMAND ${CMAKE_AR} rD t.a
+                  WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+                  RESULT_VARIABLE AR_RESULT
+                  OUTPUT_QUIET
+                  ERROR_QUIET
+                  )
+  if(${AR_RESULT} EQUAL 0)
+    execute_process(COMMAND ${CMAKE_RANLIB} -D t.a
+                    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+                    RESULT_VARIABLE RANLIB_RESULT
+                    OUTPUT_QUIET
+                    ERROR_QUIET
+                    )
+    if(${RANLIB_RESULT} EQUAL 0)
+      # Normal variables, unlike in LLVM: CMake's defaults would shadow cache entries (CMP0126).
+      set(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> Dqc <TARGET> <LINK_FLAGS> <OBJECTS>")
+      set(CMAKE_C_ARCHIVE_APPEND "<CMAKE_AR> Dq  <TARGET> <LINK_FLAGS> <OBJECTS>")
+      set(CMAKE_C_ARCHIVE_FINISH "<CMAKE_RANLIB> -D <TARGET>")
+
+      set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> Dqc <TARGET> <LINK_FLAGS> <OBJECTS>")
+      set(CMAKE_CXX_ARCHIVE_APPEND "<CMAKE_AR> Dq  <TARGET> <LINK_FLAGS> <OBJECTS>")
+      set(CMAKE_CXX_ARCHIVE_FINISH "<CMAKE_RANLIB> -D <TARGET>")
+    endif()
+    file(REMOVE ${CMAKE_BINARY_DIR}/t.a)
+  endif()
+endif()
+
 #---C++ standard----------------------------------------------------------------------
 
 # We want to set the default value of CMAKE_CXX_STANDARD to the compiler default,
 # so we check the value of __cplusplus.
 # This default value can be overridden by specifying one at the prompt.
 if (MSVC)
-   set(CXX_STANDARD_STRING "201703L")
+   if(MSVC_VERSION GREATER_EQUAL 1950)
+     set(CXX_STANDARD_STRING "202002L")
+   else()
+     set(CXX_STANDARD_STRING "201703L")
+   endif()
 else()
    execute_process(COMMAND echo __cplusplus
                    COMMAND ${CMAKE_CXX_COMPILER} -E -x c++ -
@@ -149,20 +184,22 @@ endif()
 # https://en.cppreference.com/w/cpp/preprocessor/replace#Predefined_macros
 # but note that compilers might denote partial implementations of new standards (e.g. c++1z)
 # with other non-standard values.
-if (${CXX_STANDARD_STRING} STRGREATER "201703L")
-   set(CXX_STANDARD_STRING 20 CACHE STRING "")
+if (${CXX_STANDARD_STRING} STRGREATER "202002L")
+   set(CXX_STANDARD_STRING 23)
+elseif (${CXX_STANDARD_STRING} STRGREATER "201703L")
+   set(CXX_STANDARD_STRING 20)
 elseif(${CXX_STANDARD_STRING} STRGREATER "201402L")
-   set(CXX_STANDARD_STRING 17 CACHE STRING "")
+   set(CXX_STANDARD_STRING 17)
 else()
    # We stick to C++17 as a minimum value
-   set(CXX_STANDARD_STRING 17 CACHE STRING "")
+   set(CXX_STANDARD_STRING 17)
 endif()
 set(CMAKE_CXX_STANDARD ${CXX_STANDARD_STRING} CACHE STRING "")
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 set(CMAKE_CXX_EXTENSIONS FALSE CACHE BOOL "")
 
-if(NOT CMAKE_CXX_STANDARD MATCHES "17|20")
-  message(FATAL_ERROR "Unsupported C++ standard: ${CMAKE_CXX_STANDARD}. Supported standards are: 17, 20.")
+if(NOT CMAKE_CXX_STANDARD MATCHES "17|20|23")
+  message(FATAL_ERROR "Unsupported C++ standard: ${CMAKE_CXX_STANDARD}. Supported standards are: 17, 20, 23.")
 endif()
 
 #---Check for libcxx option------------------------------------------------------------
@@ -224,14 +261,20 @@ if(gnuinstall)
   set(R__HAVE_CONFIG 1)
 endif()
 
-#---Check if we use the new libstdc++ CXX11 ABI-----------------------------------------------------
-# Necessary to compile check_cxx_source_compiles this early
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles(
-"
-#include <string>
-#if _GLIBCXX_USE_CXX11_ABI == 0
-  #error NOCXX11
-#endif
-int main() {}
-" GLIBCXX_USE_CXX11_ABI)
+
+#---Check if the std::vector implementation is using three pointers or one pointer and two integers
+message(STATUS "Checking std::vector layout")
+try_run(RUN_CHECK_LIBCPP_VECTOR_RESULT COMPILE_CHECK_LIBCPP_VECTOR_RESULT
+      ${CMAKE_BINARY_DIR}
+      SOURCES "${CMAKE_SOURCE_DIR}/cmake/modules/check_libcpp_vector.cpp"
+      COMPILE_OUTPUT_VARIABLE COMPILE_CHECK_LIBCPP_VECTOR_OUTPUT)
+
+if(NOT COMPILE_CHECK_LIBCPP_VECTOR_RESULT)
+   message(FATAL_ERROR "Failed to compile vector layout check, "
+           "likely an issue with the compiler installation: ${COMPILE_CHECK_LIBCPP_VECTOR_OUTPUT}")
+endif()
+
+if(NOT RUN_CHECK_LIBCPP_VECTOR_RESULT EQUAL 0)
+  message(FATAL_ERROR "Size-based std::vector layout is unsupported; "
+          "run result='${RUN_CHECK_LIBCPP_VECTOR_RESULT}' (1 = size based; 2 = unknown layout, contact root-project).")
+endif()

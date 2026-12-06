@@ -7,10 +7,16 @@
 #include <ROOT/RDF/RSample.hxx>
 #include <ROOT/RDF/RDatasetSpec.hxx>
 #include <ROOT/RDF/RMetaData.hxx>
-#include <nlohmann/json.hpp>
 #include <TSystem.h>
 
+#include <ROOT/RNTupleModel.hxx>
+#include <ROOT/RNTupleReader.hxx>
+#include <ROOT/RNTupleWriter.hxx>
+
 #include <thread> // std::thread::hardware_concurrency
+
+#include <TFile.h>
+#include <TTree.h>
 
 using namespace ROOT;
 using namespace ROOT::RDF::Experimental;
@@ -23,6 +29,13 @@ void EXPECT_VEC_SEQ_EQ(const std::vector<ULong64_t> &vec, const ROOT::TSeq<ULong
    ASSERT_EQ(vec.size(), seq.size());
    for (auto i = 0u; i < vec.size(); ++i)
       EXPECT_EQ(vec[i], seq[i]);
+}
+
+void expect_vec_eq(const std::vector<ULong64_t> &a, const std::vector<ULong64_t> &b)
+{
+   ASSERT_EQ(a.size(), b.size());
+   for (decltype(a.size()) i{}; i < a.size(); i++)
+      EXPECT_EQ(a[i], b[i]);
 }
 
 struct RTestSample {
@@ -103,7 +116,7 @@ public:
       for (const auto &d : data)
          for (const auto &trees : d.trees)
             for (const auto &t : trees)
-               dfWriter.Range(t.start, t.end).Snapshot<ULong64_t>(t.tree, t.file, {"x"});
+               dfWriter.Range(t.start, t.end).Snapshot(t.tree, t.file, {"x"});
    }
 
    static void TearDownTestCase()
@@ -579,10 +592,10 @@ TEST(RDatasetSpecTest, Describe)
    auto dfWriter1 = RDataFrame(10)
                        .Define("x", [](ULong64_t e) { return double(e); }, {"rdfentry_"})
                        .Define("w", [](ULong64_t e) { return e + 1.; }, {"rdfentry_"});
-   dfWriter1.Range(5).Snapshot<double>("subTree0", "specTestDescribe1.root", {"x"});
-   dfWriter1.Range(5, 10).Snapshot<double>("subTree1", "specTestDescribe2.root", {"x"});
-   dfWriter1.Range(5).Snapshot<double>("subTree2", "specTestDescribe3.root", {"w"});
-   dfWriter1.Range(5, 10).Snapshot<double>("subTree3", "specTestDescribe4.root", {"w"});
+   dfWriter1.Range(5).Snapshot("subTree0", "specTestDescribe1.root", {"x"});
+   dfWriter1.Range(5, 10).Snapshot("subTree1", "specTestDescribe2.root", {"x"});
+   dfWriter1.Range(5).Snapshot("subTree2", "specTestDescribe3.root", {"w"});
+   dfWriter1.Range(5, 10).Snapshot("subTree3", "specTestDescribe4.root", {"w"});
 
    RDatasetSpec spec;
    spec.AddSample({"sampleA", "subTree0"s, "specTestDescribe1.root"s});
@@ -619,12 +632,12 @@ TEST(RDatasetSpecTest, Describe)
 TEST(RDatasetSpecTest, FromSpec)
 {
    auto dfWriter0 = ROOT::RDataFrame(5).Define("z", [](ULong64_t e) { return e + 100; }, {"rdfentry_"});
-   dfWriter0.Range(0, 2).Snapshot<ULong64_t>("subTree", "CPPspecTestFile2.root", {"z"});
-   dfWriter0.Range(2, 4).Snapshot<ULong64_t>("subTree", "CPPspecTestFile3.root", {"z"});
-   dfWriter0.Range(4, 5).Snapshot<ULong64_t>("subTree", "CPPspecTestFile4.root", {"z"});
-   dfWriter0.Range(0, 2).Snapshot<ULong64_t>("subTree1", "CPPspecTestFile5.root", {"z"});
-   dfWriter0.Range(2, 4).Snapshot<ULong64_t>("subTree2", "CPPspecTestFile6.root", {"z"});
-   dfWriter0.Snapshot<ULong64_t>("anotherTree", "CPPspecTestFile7.root", {"z"});
+   dfWriter0.Range(0, 2).Snapshot("subTree", "CPPspecTestFile2.root", {"z"});
+   dfWriter0.Range(2, 4).Snapshot("subTree", "CPPspecTestFile3.root", {"z"});
+   dfWriter0.Range(4, 5).Snapshot("subTree", "CPPspecTestFile4.root", {"z"});
+   dfWriter0.Range(0, 2).Snapshot("subTree1", "CPPspecTestFile5.root", {"z"});
+   dfWriter0.Range(2, 4).Snapshot("subTree2", "CPPspecTestFile6.root", {"z"});
+   dfWriter0.Snapshot("anotherTree", "CPPspecTestFile7.root", {"z"});
 
    auto rdf =
       FromSpec("spec.json")
@@ -661,10 +674,10 @@ TEST(RDatasetSpecTest, FromSpec)
 TEST(RDatasetSpecTest, FromSpec_ordering_samplesAndFriends)
 {
    auto dfWriter0 = ROOT::RDataFrame(1).Define("z", [](ULong64_t e) { return e + 100; }, {"rdfentry_"});
-   dfWriter0.Snapshot<ULong64_t>("subTree", "FromSpecTestFile1.root", {"z"});
-   dfWriter0.Snapshot<ULong64_t>("subTree", "FromSpecTestFile2.root", {"z"});
-   dfWriter0.Snapshot<ULong64_t>("anotherTree", "FromSpecTestFile4.root", {"z"});
-   dfWriter0.Snapshot<ULong64_t>("anotherTree", "FromSpecTestFile3.root", {"z"});
+   dfWriter0.Snapshot("subTree", "FromSpecTestFile1.root", {"z"});
+   dfWriter0.Snapshot("subTree", "FromSpecTestFile2.root", {"z"});
+   dfWriter0.Snapshot("anotherTree", "FromSpecTestFile4.root", {"z"});
+   dfWriter0.Snapshot("anotherTree", "FromSpecTestFile3.root", {"z"});
 
    auto rdf_1 = FromSpec("spec_ordering_samples_withFriends.json");
 
@@ -752,12 +765,12 @@ TEST(RDatasetSpecTest, Clusters)
    opts[2].fAutoFlush = 7;  // last split is always shorter
    opts[3].fAutoFlush = 1;  // each entry is a split
    for (auto &opt : opts) {
-      dfWriter2.Range(40).Snapshot<ULong64_t>("mainA", "CspecTestFile0.root", {"x"}, opt);
-      dfWriter2.Range(40, 120).Snapshot<ULong64_t>("mainB", "CspecTestFile1.root", {"x"}, opt);
-      dfWriter2.Range(120, 200).Snapshot<ULong64_t>("mainC", "CspecTestFile2.root", {"x"}, opt);
-      dfWriter2.Range(50).Snapshot<ULong64_t>("friendA", "CspecTestFile3.root", {"x"}, opt);
-      dfWriter2.Range(50, 150).Snapshot<ULong64_t>("friendB", "CspecTestFile4.root", {"x"}, opt);
-      dfWriter2.Range(150, 200).Snapshot<ULong64_t>("friendC", "CspecTestFile5.root", {"x"}, opt);
+      dfWriter2.Range(40).Snapshot("mainA", "CspecTestFile0.root", {"x"}, opt);
+      dfWriter2.Range(40, 120).Snapshot("mainB", "CspecTestFile1.root", {"x"}, opt);
+      dfWriter2.Range(120, 200).Snapshot("mainC", "CspecTestFile2.root", {"x"}, opt);
+      dfWriter2.Range(50).Snapshot("friendA", "CspecTestFile3.root", {"x"}, opt);
+      dfWriter2.Range(50, 150).Snapshot("friendB", "CspecTestFile4.root", {"x"}, opt);
+      dfWriter2.Range(150, 200).Snapshot("friendC", "CspecTestFile5.root", {"x"}, opt);
 
       ROOT::EnableImplicitMT(std::min(4u, std::thread::hardware_concurrency()));
 
@@ -829,6 +842,250 @@ TEST_P(RDatasetSpecTest, TreeInSubdir)
    auto sample_ids = df_sample.Take<std::string>("sample_id");
    EXPECT_EQ(sample_ids->size(), 1);
    EXPECT_EQ(sample_ids->at(0), fraii.GetPath() + std::string("/subdir/T"));
+}
+
+// // Tests with RNTuple
+struct InputRNTuplesRAII {
+   unsigned int fNFiles = 0;
+   std::string fPrefix;
+
+   InputRNTuplesRAII(unsigned int nFiles, std::string prefix) : fNFiles(nFiles), fPrefix(std::move(prefix))
+   {
+      unsigned int fNEntries{5};
+      for (auto i = 0u; i < fNFiles; ++i) {
+         auto model = ROOT::RNTupleModel::Create();
+         auto fldX = model->MakeField<int>("x");
+         auto fn = fPrefix + std::to_string(i) + ".root";
+         auto ntpl = ROOT::RNTupleWriter::Recreate(std::move(model), "ntuple", fn);
+         for (ULong64_t entry = 0; entry < fNEntries; entry++) {
+            *fldX = entry;
+            ntpl->Fill();
+         }
+      }
+   }
+   ~InputRNTuplesRAII()
+   {
+      for (auto i = 0u; i < fNFiles; ++i)
+         std::remove((fPrefix + std::to_string(i) + ".root").c_str());
+   }
+};
+
+struct InputRNTuplesRAIIRanges {
+   unsigned int fNFiles = 0;
+   std::string fPrefix;
+   InputRNTuplesRAIIRanges(unsigned int nFiles, std::string prefix) : fNFiles(nFiles), fPrefix(std::move(prefix))
+   {
+      unsigned int fNEntries{5};
+      for (auto i = 0u; i < fNFiles; ++i) {
+         auto model = ROOT::RNTupleModel::Create();
+         auto fldX = model->MakeField<int>("x");
+         auto fn = fPrefix + std::to_string(i) + ".root";
+         auto ntpl = ROOT::RNTupleWriter::Recreate(std::move(model), "ntuple", fn);
+         for (ULong64_t entry = 0; entry < fNEntries; entry++) {
+            *fldX = i * entry;
+            ntpl->Fill();
+         }
+      }
+   }
+   ~InputRNTuplesRAIIRanges()
+   {
+      for (auto i = 0u; i < fNFiles; ++i)
+         std::remove((fPrefix + std::to_string(i) + ".root").c_str());
+   }
+};
+
+TEST_P(RDatasetSpecTest, RNTupleSingle)
+{
+   const std::string prefix = "rdatasetspec_rntuple";
+   InputRNTuplesRAII file(1u, prefix);
+   auto samp = ROOT::RDF::Experimental::RSample("mysample", "ntuple", prefix + "0.root");
+   RDatasetSpec spec;
+   spec.AddSample(samp);
+   auto df1 = ROOT::RDataFrame(spec);
+   auto count = df1.Filter("x > 3").Count();
+   EXPECT_EQ(count.GetValue(), 1);
+}
+
+TEST_P(RDatasetSpecTest, RNTupleMultiple)
+{
+   const std::string prefix = "rdatasetspec_rntuple";
+   InputRNTuplesRAII file(4u, prefix);
+   ROOT::RDF::Experimental::RMetaData meta, meta1, meta2;
+   meta.Add("lum", 10.0);
+   meta1.Add("lum", 20.0);
+   meta2.Add("lum", 30.0);
+   auto samp = ROOT::RDF::Experimental::RSample("mysample", "ntuple",
+                                                std::vector<std::string>{prefix + "0.root", prefix + "3.root"}, meta);
+   auto samp1 = ROOT::RDF::Experimental::RSample("mysample1", "ntuple", prefix + "1.root", meta1);
+   auto samp2 = ROOT::RDF::Experimental::RSample("mysample2", "ntuple", prefix + "2.root", meta2);
+   RDatasetSpec spec;
+   spec.AddSample(samp);
+   spec.AddSample(samp1);
+   spec.AddSample(samp2);
+   auto df1 = ROOT::RDataFrame(spec);
+
+   auto df_final = df1.Filter("x > 3").Count();
+
+   auto definepersamp =
+      df1.DefinePerSample("lum", [](unsigned int, const ROOT::RDF::RSampleInfo &id) { return id.GetD("lum"); });
+   auto df_filtered = definepersamp.Filter("lum == 10.").Count();
+
+   EXPECT_EQ(df_final.GetValue(), 4);
+   EXPECT_EQ(df_filtered.GetValue(), 10);
+}
+
+TEST_P(RDatasetSpecTest, RNTupleWithGlobalRanges)
+{
+   const std::string prefix = "rdatasetspec_ranges_rntuple";
+   InputRNTuplesRAIIRanges file(5u, prefix);
+   ROOT::RDF::Experimental::RMetaData meta, meta1, meta2;
+   meta.Add("lum", 10.0);
+   meta1.Add("lum", 20.0);
+   meta2.Add("lum", 30.0);
+   auto samp = ROOT::RDF::Experimental::RSample(
+      "mysample", "ntuple",
+      std::vector<std::string>{"rdatasetspec_ranges_rntuple1.root", "rdatasetspec_ranges_rntuple4.root"}, meta);
+   auto samp1 = ROOT::RDF::Experimental::RSample("mysample1", "ntuple", "rdatasetspec_ranges_rntuple2.root", meta1);
+   auto samp2 = ROOT::RDF::Experimental::RSample("mysample2", "ntuple", "rdatasetspec_ranges_rntuple3.root", meta2);
+   RDatasetSpec spec;
+   spec.AddSample(samp);
+   spec.AddSample(samp1);
+   spec.AddSample(samp2);
+
+   auto is_vector_unique = [](std::vector<ULong64_t> &vec) {
+      std::sort(vec.begin(), vec.end());
+      return std::adjacent_find(vec.begin(), vec.end()) == vec.end();
+   };
+
+   auto df = ROOT::RDataFrame(spec);
+   auto definepersamp =
+      df.DefinePerSample("lum", [](unsigned int, const ROOT::RDF::RSampleInfo &id) { return id.GetD("lum"); });
+   auto df_filtered = definepersamp.Filter("lum == 10.").Count();
+   auto df_final = df.Filter("x > 3").Count();
+   auto df_rdfentry = df.Define("entry", [](ULong64_t entry) { return entry; }, {"rdfentry_"}).Take<ULong64_t>("entry");
+   EXPECT_EQ(df_filtered.GetValue(), 10);
+   EXPECT_EQ(df_final.GetValue(), 11);
+   // rdfentry_ should be a unique number per entry, no guarantee about ordering or alignment with dataset entries
+   EXPECT_TRUE(is_vector_unique(*df_rdfentry));
+
+   std::vector<RDatasetSpec::REntryRange> goodRanges = {{1, 4}, {2, 7}, {6, 19}, {16, 20}};
+
+   auto df1 = RDataFrame(spec.WithGlobalRange(goodRanges[0]));
+   auto rptr_1 = df1.Take<ULong64_t>("x");
+   auto count_entries_1 = df1.Count();
+   auto df1_rdfentry =
+      df1.Define("entry", [](ULong64_t entry) { return entry; }, {"rdfentry_"}).Take<ULong64_t>("entry");
+   // Entries are processed unordered, sort before comparing with expected values
+   std::sort(rptr_1->begin(), rptr_1->end());
+   expect_vec_eq(rptr_1.GetValue(), {1, 2, 3});
+   EXPECT_EQ(count_entries_1.GetValue(), 3);
+   // rdfentry_ should be a unique number per entry, no guarantee about ordering or alignment with dataset entries
+   EXPECT_TRUE(is_vector_unique(*df1_rdfentry));
+
+   auto df2 = RDataFrame(spec.WithGlobalRange(goodRanges[1]));
+   auto rptr_2 = df2.Take<ULong64_t>("x");
+   auto count_entries_2 = df2.Count();
+   auto df2_rdfentry =
+      df2.Define("entry", [](ULong64_t entry) { return entry; }, {"rdfentry_"}).Take<ULong64_t>("entry");
+   // Entries are processed unordered, sort before comparing with expected values
+   std::sort(rptr_2->begin(), rptr_2->end());
+   expect_vec_eq(rptr_2.GetValue(), {0, 2, 3, 4, 4});
+   EXPECT_EQ(count_entries_2.GetValue(), 5);
+   // rdfentry_ should be a unique number per entry, no guarantee about ordering or alignment with dataset entries
+   EXPECT_TRUE(is_vector_unique(*df2_rdfentry));
+
+   auto df3 = RDataFrame(spec.WithGlobalRange(goodRanges[2]));
+   auto rptr_3 = df3.Take<ULong64_t>("x");
+   auto count_entries_3 = df3.Count();
+   auto df3_rdfentry =
+      df3.Define("entry", [](ULong64_t entry) { return entry; }, {"rdfentry_"}).Take<ULong64_t>("entry");
+   // Entries are processed unordered, sort before comparing with expected values
+   std::sort(rptr_3->begin(), rptr_3->end());
+   expect_vec_eq(rptr_3.GetValue(), {0, 0, 2, 3, 4, 4, 6, 6, 8, 8, 9, 12, 16});
+   EXPECT_EQ(count_entries_3.GetValue(), 13);
+   // rdfentry_ should be a unique number per entry, no guarantee about ordering or alignment with dataset entries
+   EXPECT_TRUE(is_vector_unique(*df3_rdfentry));
+
+   auto df4 = RDataFrame(spec.WithGlobalRange(goodRanges[3]));
+   auto rptr_4 = df4.Take<ULong64_t>("x");
+   auto count_entries_4 = df4.Count();
+   auto df4_rdfentry =
+      df4.Define("entry", [](ULong64_t entry) { return entry; }, {"rdfentry_"}).Take<ULong64_t>("entry");
+   // Entries are processed unordered, sort before comparing with expected values
+   std::sort(rptr_4->begin(), rptr_4->end());
+   expect_vec_eq(rptr_4.GetValue(), {3, 6, 9, 12});
+   EXPECT_EQ(count_entries_4.GetValue(), 4);
+   // rdfentry_ should be a unique number per entry, no guarantee about ordering or alignment with dataset entries
+   EXPECT_TRUE(is_vector_unique(*df4_rdfentry));
+}
+
+TEST_P(RDatasetSpecTest, FromSpecRNTuple)
+{
+   const std::string prefix = "rdatasetspec_rntuple";
+   InputRNTuplesRAII file(3u, prefix);
+   auto df_fromspec = ROOT::RDF::Experimental::FromSpec("spec_rntuple.json");
+   auto df_final = df_fromspec.Filter("x > 3").Count();
+   auto definepersamp =
+      df_fromspec.DefinePerSample("lum", [](unsigned int, const ROOT::RDF::RSampleInfo &id) { return id.GetD("lum"); });
+   auto df_filtered = definepersamp.Filter("lum == 20.").Count();
+
+   EXPECT_EQ(df_final.GetValue(), 3);
+   EXPECT_EQ(df_filtered.GetValue(), 5);
+}
+
+TEST_P(RDatasetSpecTest, RNTupleWrong)
+{
+   const std::string prefix = "rdatasetspec_rntuple";
+   InputRNTuplesRAII file(1u, prefix);
+
+   auto model = ROOT::RNTupleModel::Create();
+   auto fldX = model->MakeField<int>("x");
+   auto ntpl = ROOT::RNTupleWriter::Recreate(std::move(model), "mytuple", "rntuple_wrong.root");
+   *fldX = 2;
+   ntpl->Fill();
+
+   EXPECT_THROW(
+      try {
+         auto samp = ROOT::RDF::Experimental::RSample("mysample", "ntuple", prefix + "0.root");
+         auto samp1 = ROOT::RDF::Experimental::RSample("mysample1", "mytuple", "rntuple_wrong.root");
+
+         RDatasetSpec spec;
+         spec.AddSample(samp);
+         spec.AddSample(samp1);
+         auto df_error = ROOT::RDataFrame(spec);
+      }
+
+      catch (const std::runtime_error &err) {
+         EXPECT_EQ(std::string(err.what()),
+                   "More than one RNTuple name was found, please make sure to use RNTuples with the same name.");
+         throw;
+      },
+      std::runtime_error);
+}
+
+TEST_P(RDatasetSpecTest, CompareWithRNTupleReader)
+{
+   const std::string prefix = "rdatasetspec_rntuple";
+   InputRNTuplesRAII file(1u, prefix);
+
+   auto model = ROOT::RNTupleModel::Create();
+   std::shared_ptr<int> x = model->MakeField<int>("x");
+   auto reader = ROOT::RNTupleReader::Open(std::move(model), "ntuple", "rdatasetspec_rntuple0.root");
+
+   TH1I h("h", "x", 5, 0, 5);
+   for (auto i = 0u; i < 5; ++i) {
+      reader->LoadEntry(i);
+      h.Fill(*x);
+   }
+
+   auto samp = ROOT::RDF::Experimental::RSample("mysample", "ntuple", "rdatasetspec_rntuple0.root");
+   RDatasetSpec spec;
+   spec.AddSample(samp);
+   auto df1 = ROOT::RDataFrame(spec);
+
+   auto mean = df1.Mean("x");
+
+   EXPECT_FLOAT_EQ(h.GetMean(), mean.GetValue());
 }
 
 // instantiate single-thread tests

@@ -1,6 +1,5 @@
 // Author: Sergey Linev <s.linev@gsi.de>
 // Date: 2018-08-20
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2019, Rene Brun and Fons Rademakers.               *
@@ -10,8 +9,8 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 
-#ifndef ROOT7_RWebWindowWSHandler
-#define ROOT7_RWebWindowWSHandler
+#ifndef ROOT_RWebWindowWSHandler
+#define ROOT_RWebWindowWSHandler
 
 #include "THttpWSHandler.h"
 #include "TEnv.h"
@@ -101,6 +100,8 @@ protected:
       const char *ui5theme = gEnv->GetValue("WebGui.openui5theme","");
       if (ui5theme && *ui5theme)
          more_args.append("openui5theme: \""s + ui5theme + "\","s);
+      if (GetBoolEnv("WebGui.DarkMode") == 1)
+         more_args.append("dark: true,"s);
       int credits = gEnv->GetValue("WebGui.ConnCredits", 10);
       if ((credits > 0) && (credits != 10))
          more_args.append("credits: "s + std::to_string(credits) + ","s);
@@ -108,6 +109,8 @@ protected:
          more_args.append("winW:"s + std::to_string(fWindow.GetWidth()) + ",winH:"s + std::to_string(fWindow.GetHeight()) + ","s);
       if ((fWindow.GetX() >= 0) && (fWindow.GetY() >= 0))
          more_args.append("winX:"s + std::to_string(fWindow.GetX()) + ",winY:"s + std::to_string(fWindow.GetY()) + ","s);
+      if (GetBoolEnv("WebGui.Debug") == 1)
+         more_args.append("debug: true,");
       auto user_args = fWindow.GetUserArgs();
       if (!user_args.empty())
          more_args.append("user_args: "s + user_args + ","s);

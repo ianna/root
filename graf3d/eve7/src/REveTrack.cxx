@@ -222,24 +222,11 @@ REveTrack::~REveTrack()
 
 void REveTrack::ComputeBBox()
 {
-   if (fSize > 0 || ! fPathMarks.empty())
-   {
-      BBoxInit();
-      Int_t    n = fSize;
-      Float_t *p = & fPoints[0].fX;
-      for (Int_t i = 0; i < n; ++i, p += 3)
-      {
-         BBoxCheckPoint(p);
-      }
-      for (const auto &pm: fPathMarks)
-      {
-         BBoxCheckPoint(pm.fV.fX, pm.fV.fY, pm.fV.fZ);
-      }
-   }
-   else
-   {
-      BBoxZero();
-   }
+   BBoxInit();
+   for (Int_t i = 0; i < fSize; ++i)
+      BBoxCheckPoint(fPoints[i]);
+   for (const auto &pm : fPathMarks)
+      BBoxCheckPoint(pm.fV.fX, pm.fV.fY, pm.fV.fZ);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -523,7 +510,7 @@ void REveTrack::PrintPathMarks()
 ////////////////////////////////////////////////////////////////////////////////
 /// Fill core part of JSON representation.
 
-Int_t REveTrack::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveTrack::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    // TODO: missing streaming of fitting points
    return REveLine::WriteCoreJson(j, rnr_offset);

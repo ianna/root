@@ -46,10 +46,6 @@ frame that on closure will put the frame back in the dock.
 #include <iostream>
 
 
-ClassImp(TGDockButton);
-ClassImp(TGDockHideButton);
-ClassImp(TGUndockedFrame);
-ClassImp(TGDockableFrame);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a dock button (i.e. button with two vertical bars).
@@ -64,11 +60,11 @@ TGDockButton::TGDockButton(const TGCompositeFrame *p, int id) :
    fNormBg = fBackground;
 
    Float_t r, g, b, h, l, s;
-   TColor::Pixel2RGB(fNormBg, r, g, b);
+   TVirtualX::Pixel2RGB(fNormBg, r, g, b);
    TColor::RGB2HLS(r, g, b, h, l, s);
    l = l + (1. - l) * 45. / 100.;
    TColor::HLS2RGB(h, l, s, r, g, b);
-   fHiBg = TColor::RGB2Pixel(r, g, b);
+   fHiBg = TVirtualX::RGB2Pixel(r, g, b);
 
    AddInput(kEnterWindowMask | kLeaveWindowMask);
    SetWindowName();

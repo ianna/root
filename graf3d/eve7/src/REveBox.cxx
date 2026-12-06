@@ -12,10 +12,11 @@
 #include <ROOT/REveBox.hxx>
 #include <ROOT/REveProjectionManager.hxx>
 #include <ROOT/REveRenderData.hxx>
+#include <ROOT/REveTrans.hxx>
 
 #include "TClass.h"
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -30,9 +31,11 @@ of the element should also be set (but then the memory usage is increased
 by the size of the REveTrans object).
 
 Currently only supports 3D -> 2D projections.
-*/
 
-//ClassImp(REveBox);
+The render data is one entry, `pos`, f32 x 3, the eight vertices in the
+order above, primitive triangles: the client draws the faces with a fixed list
+of indices into the eight, and the frame as the edges of those triangles.
+*/
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor.
@@ -99,7 +102,7 @@ void REveBox::ComputeBBox()
 ////////////////////////////////////////////////////////////////////////////////
 /// Fill core part of JSON representation.
 
-Int_t REveBox::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveBox::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
 
@@ -110,16 +113,16 @@ Int_t REveBox::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Crates 3D point array for rendering.
+/// Write the render data entry `pos`, see the class description.
 
 void REveBox::BuildRenderData()
 {
-   int N = 8;
-   fRenderData = std::make_unique<REveRenderData>("makeBox", N*3);
-   for (Int_t i = 0; i < N; ++i)
-   {
-      fRenderData->PushV(fVertices[i][0], fVertices[i][1], fVertices[i][2]);
-   }
+   using RD = REveRenderData;
+   fRenderData = std::make_unique<RD>("makeBox");
+   fRenderData->NewEntry("pos", RD::EType::kF32, 3)
+      .Role(RD::ERole::kVertex)
+      .Prim(RD::EPrim::kTriangles)
+      .Push(&fVertices[0][0], 8 * 3);
 }
 
 
@@ -131,12 +134,18 @@ TClass* REveBox::ProjectedClass(const REveProjection*) const
    return TClass::GetClass<REveBoxProjected>();
 }
 
-
 /** \class REveBoxProjected
 \ingroup REve
 Projection of REveBox.
-*/
 
+The projected box is the convex hull of the projected vertices, or, when the
+projection splits the space in two (RhoZ), one hull per sub-space; fBreakIdx is
+the index of the first point of the second hull, zero when there is one.
+
+The render data is one entry, `pos`, f32 x 3, the hull points (x, y, depth) in
+order, primitive triangles: the client fans each hull into triangles, splitting
+the points at fBreakIdx, which the core JSON carries.
+*/
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor.
@@ -156,7 +165,7 @@ REveBoxProjected::~REveBoxProjected()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Compute bounding-box, virtual from TAttBBox.
+/// Fill the bounding box (virtual from REveElement).
 
 void REveBoxProjected::ComputeBBox()
 {
@@ -170,7 +179,7 @@ void REveBoxProjected::ComputeBBox()
 
 void REveBoxProjected::SetDepthLocal(Float_t d)
 {
-   SetDepthCommon(d, this, fBBox);
+   SetDepthCommon(d, this);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -199,7 +208,8 @@ void REveBoxProjected::UpdateProjection()
    vVector2_t pp[2];
    {
       REveProjection *projection = fManager->GetProjection();
-      REveTrans      *trans      = box->PtrMainTrans(kFALSE);
+      REveTrans mt;
+      const REveTrans *trans = fManager->GetModelTrans(box, mt);
 
       REveVector pbuf;
       for (Int_t i = 0; i < 8; ++i)
@@ -259,24 +269,28 @@ void REveBoxProjected::SetDebugCornerPoints(Bool_t d)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Crates 3D point array for rendering.
+/// Write the render data entry `pos`, see the class description. A projected
+/// box of fewer than three points has no area and no render data.
 
 void REveBoxProjected::BuildRenderData()
 {
-   int N = fPoints.size();
-   fRenderData = std::make_unique<REveRenderData>("makeBoxProjected", N*3);
+   const int N = fPoints.size();
+   if (N < 3)
+      return;
+
+   using RD = REveRenderData;
+   fRenderData = std::make_unique<RD>("makeBoxProjected");
+   auto &pos =
+      fRenderData->NewEntry("pos", RD::EType::kF32, 3).Role(RD::ERole::kVertex).Prim(RD::EPrim::kTriangles).Reserve(N);
    for (auto &v : fPoints)
-   {
-      fRenderData->PushV(v.fX);
-      fRenderData->PushV(v.fY);
-      fRenderData->PushV(fDepth);
-   }
+      pos.Push(v.fX, v.fY, fDepth);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Fill core part of JSON representation.
+/// Fill core part of JSON representation. fBreakIdx is an index into the
+/// render data entry `pos`.
 
-Int_t REveBoxProjected::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveBoxProjected::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveShape::WriteCoreJson(j, rnr_offset);
 

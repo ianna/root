@@ -109,8 +109,8 @@ double RooLegacyExpPoly::evaluateLog() const
    const double x = _x;
    double xpow = std::pow(x, lowestOrder);
    double retval = 0;
-   for (size_t i = 0; i < sz; ++i) {
-      retval += coefs[i] * xpow;
+   for (double coef : coefs) {
+      retval += coef * xpow;
       xpow *= x;
    }
 
@@ -132,7 +132,6 @@ void RooLegacyExpPoly::doEval(RooFit::EvalContext &ctx) const
    vars.reserve(_coefList.size() + 1);
    vars.push_back(ctx.at(_x));
 
-   std::vector<double> coefVals;
    for (RooAbsArg *coef : _coefList) {
       vars.push_back(ctx.at(coef));
    }
@@ -149,7 +148,7 @@ void RooLegacyExpPoly::adjustLimits()
    // Adjust the limits of all the coefficients to reflect the numeric boundaries
 
    const unsigned sz = _coefList.size();
-   double max = std::numeric_limits<double>::max_exponent / sz;
+   double max = static_cast<double>(std::numeric_limits<double>::max_exponent) / sz;
    const int lowestOrder = _lowestOrder;
    std::vector<double> coefs;
    coefs.reserve(sz);
@@ -158,9 +157,8 @@ void RooLegacyExpPoly::adjustLimits()
    if (x) {
       const double xmax = x->getMax();
       double xmaxpow = std::pow(xmax, lowestOrder);
-      for (size_t i = 0; i < sz; ++i) {
+      for (auto *coef : dynamic_range_cast<RooRealVar *>(_coefList)) {
          double thismax = max / xmaxpow;
-         RooRealVar *coef = dynamic_cast<RooRealVar *>(this->_coefList.at(i));
          if (coef) {
             coef->setVal(thismax);
             coef->setMax(thismax);

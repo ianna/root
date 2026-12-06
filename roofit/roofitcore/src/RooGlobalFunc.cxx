@@ -20,6 +20,7 @@
 
 #include <RooAbsData.h>
 #include <RooAbsPdf.h>
+#include <RooBatchCompute.h>
 #include <RooCategory.h>
 #include <RooDataHist.h>
 #include <RooDataSet.h>
@@ -31,12 +32,31 @@
 #include <RooRealConstant.h>
 #include <RooRealVar.h>
 
+#include "RooEvaluatorWrapper.h"
+
 #include <TH1.h>
 #include <TInterpreter.h>
 
 #include <algorithm>
 
 namespace RooFit {
+
+/// Get the global choice for the RooBatchCompute library that RooFit will load.
+/// \see RooFit::setBatchCompute().
+std::string getBatchCompute()
+{
+   return RooBatchCompute::getBatchComputeChoice();
+}
+
+/// Globally select the RooBatchCompute CPU implementation that will be loaded
+/// in RooFit.
+/// Supported options are "auto" (default), "avx512", "avx2", "avx", "sse", "generic".
+/// \note It is not possible to change the selection after RooFit has already
+/// loaded a library (which is usually triggered by likelihood creation or fitting).
+void setBatchCompute(std::string const &value)
+{
+   return RooBatchCompute::setBatchComputeChoice(value);
+}
 
 // anonymous namespace for helper functions for the implementation of the global functions
 namespace {
@@ -109,6 +129,13 @@ RooCmdArg ParallelGradientOptions(bool enable, int orderStrategy, int chainFacto
 RooCmdArg ParallelDescentOptions(bool enable, int splitStrategy, int numSplits)
 {
    return RooCmdArg("ParallelDescentOptions", enable, numSplits, splitStrategy, 0, nullptr, nullptr, nullptr, nullptr);
+}
+
+void writeCodegenDebugMacro(RooAbsReal const &absReal, std::string const &name)
+{
+   if (auto *wrapper = dynamic_cast<RooEvaluatorWrapper const *>(&absReal)) {
+      wrapper->writeDebugMacro(name);
+   }
 }
 
 } // namespace Experimental
@@ -251,13 +278,14 @@ RooCmdArg MoveToBack()
 {
    return RooCmdArg("MoveToBack", 1, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
 }
-RooCmdArg VisualizeError(const RooFitResult &fitres, double Z, bool EVmethod)
+RooCmdArg VisualizeError(const RooFitResult &fitres, double Z, bool linearMethod)
 {
-   return RooCmdArg("VisualizeError", EVmethod, 0, Z, 0, nullptr, nullptr, &fitres, nullptr);
+   return RooCmdArg("VisualizeError", linearMethod, 0, Z, 0, nullptr, nullptr, &fitres, nullptr);
 }
-RooCmdArg VisualizeError(const RooFitResult &fitres, const RooArgSet &param, double Z, bool EVmethod)
+RooCmdArg VisualizeError(const RooFitResult &fitres, const RooArgSet &param, double Z, bool linearMethod)
 {
-   return RooCmdArg("VisualizeError", EVmethod, 0, Z, 0, nullptr, nullptr, &fitres, nullptr, nullptr, nullptr, &param);
+   return RooCmdArg("VisualizeError", linearMethod, 0, Z, 0, nullptr, nullptr, &fitres, nullptr, nullptr, nullptr,
+                    &param);
 }
 RooCmdArg VisualizeError(const RooDataSet &paramData, double Z)
 {
@@ -303,9 +331,9 @@ RooCmdArg MarkerStyle(Style_t style)
 {
    return RooCmdArg("MarkerStyle", style, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
 }
-RooCmdArg MarkerStyle(std::string const &color)
+RooCmdArg MarkerStyle(std::string const &style)
 {
-   return MarkerStyle(interpretString(color));
+   return MarkerStyle(interpretString(style));
 }
 RooCmdArg MarkerSize(Size_t size)
 {
@@ -420,7 +448,7 @@ RooCmdArg Link(const std::map<std::string, RooAbsData *> &arg)
    return processMap("LinkDataSliceMany", processLinkItem<RooAbsData>, arg);
 }
 
-// RooChi2Var::ctor / RooNLLVar arguments
+// createChi2() / createNLL() arguments
 RooCmdArg Extended(bool flag)
 {
    return RooCmdArg("Extended", flag, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
@@ -448,21 +476,6 @@ RooCmdArg Parallelize(Int_t nWorkers)
 RooCmdArg TimingAnalysis(bool flag)
 {
    return RooCmdArg("TimingAnalysis", flag, 0, 0, 0, nullptr, nullptr, nullptr);
-}
-RooCmdArg BatchMode(std::string const &batchMode)
-{
-   oocoutW(nullptr, InputArguments)
-      << "The BatchMode() command argument is deprecated. Please use EvalBackend() instead." << std::endl;
-   std::string lower = batchMode;
-   std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
-   if (lower == "off") {
-      return EvalBackend::Legacy();
-   } else if (lower == "cpu") {
-      return EvalBackend::Cpu();
-   } else if (lower == "cuda") {
-      return EvalBackend::Cuda();
-   }
-   throw std::runtime_error("Only supported string values for BatchMode() are \"off\", \"cpu\", or \"cuda\".");
 }
 /// Integrate the PDF over bins. Improves accuracy for binned fits. Switch off using `0.` as argument. \see
 /// RooAbsPdf::fitTo().
@@ -533,14 +546,21 @@ RooCmdArg EventRange(Int_t nStart, Int_t nStop)
 
 // RooAbsPdf::fitTo arguments
 
-EvalBackend::EvalBackend(EvalBackend::Value value) : RooCmdArg{"EvalBackend", static_cast<int>(value)} {}
+EvalBackend::EvalBackend(EvalBackend::Value value) : RooCmdArg{"EvalBackend", static_cast<int>(value)}
+{
+#ifndef ROOFIT_CLAD
+   if (value == Value::Codegen) {
+      oocoutE(nullptr, InputArguments)
+         << "RooFit was built without clad. The \"codegen\" backend is unavailable. Falling back to default.\n";
+      setInt(0, static_cast<int>(defaultValue()));
+   }
+#endif
+}
 EvalBackend::EvalBackend(std::string const &name) : EvalBackend{toValue(name)} {}
 EvalBackend::Value EvalBackend::toValue(std::string const &name)
 {
    std::string lower = name;
    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
-   if (lower == toName(Value::Legacy))
-      return Value::Legacy;
    if (lower == toName(Value::Cpu))
       return Value::Cpu;
    if (lower == toName(Value::Cuda))
@@ -549,12 +569,12 @@ EvalBackend::Value EvalBackend::toValue(std::string const &name)
       return Value::Codegen;
    if (lower == toName(Value::CodegenNoGrad))
       return Value::CodegenNoGrad;
-   throw std::runtime_error("Only supported string values for EvalBackend() are \"legacy\", \"cpu\", \"cuda\", "
+   if (lower == "legacy") {
+      throw std::runtime_error("The \"legacy\" evaluation backend was removed in ROOT 6.44. Please use the default "
+                               "\"cpu\" backend instead.");
+   }
+   throw std::runtime_error("Only supported string values for EvalBackend() are \"cpu\", \"cuda\", "
                             "\"codegen\", or \"codegen_no_grad\".");
-}
-EvalBackend EvalBackend::Legacy()
-{
-   return EvalBackend(Value::Legacy);
 }
 EvalBackend EvalBackend::Cpu()
 {
@@ -578,8 +598,6 @@ std::string EvalBackend::name() const
 }
 std::string EvalBackend::toName(EvalBackend::Value value)
 {
-   if (value == Value::Legacy)
-      return "legacy";
    if (value == Value::Cpu)
       return "cpu";
    if (value == Value::Cuda)
@@ -600,9 +618,13 @@ RooCmdArg PrefitDataFraction(double data_ratio)
 {
    return RooCmdArg("Prefit", 0, 0, data_ratio, 0, nullptr, nullptr, nullptr, nullptr);
 }
-RooCmdArg Optimize(Int_t flag)
+
+/// \deprecated Has no effect anymore. Functionality was removed in ROOT 6.42,
+/// and this function is kept as an empty shell that does nothing (for API
+/// compatibility between different ROOT versions).
+RooCmdArg Optimize(Int_t /*flag*/)
 {
-   return RooCmdArg("Optimize", flag);
+   return RooCmdArg{};
 }
 RooCmdArg Verbose(bool flag)
 {
@@ -680,9 +702,10 @@ RooCmdArg GlobalObservablesTag(const char *tagName)
 {
    return RooCmdArg("GlobalObservablesTag", 0, 0, 0, 0, tagName, nullptr, nullptr, nullptr);
 }
-RooCmdArg ExternalConstraints(const RooArgSet &cpdfs)
+RooCmdArg ExternalConstraints(const RooArgSet &constraintPdfs)
 {
-   return RooCmdArg("ExternalConstraints", 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &cpdfs);
+   return RooCmdArg("ExternalConstraints", 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    &constraintPdfs);
 }
 RooCmdArg PrintEvalErrors(Int_t numErrors)
 {
@@ -771,7 +794,7 @@ RooCmdArg Conditional(const RooArgSet &pdfSet, const RooArgSet &depSet, bool dep
 };
 
 // RooAbsPdf::generate arguments
-RooCmdArg ProtoData(const RooDataSet &protoData, bool randomizeOrder, bool resample)
+RooCmdArg ProtoData(const RooAbsData &protoData, bool randomizeOrder, bool resample)
 {
    return RooCmdArg("PrototypeData", randomizeOrder, resample, 0, 0, nullptr, nullptr, &protoData, nullptr);
 }
@@ -990,9 +1013,9 @@ RooCmdArg Color(TColorNumber color)
 }
 
 // RooWorkspace::import() arguments
-RooCmdArg RenameConflictNodes(const char *suffix, bool ro)
+RooCmdArg RenameConflictNodes(const char *suffix, bool renameOrigNodes)
 {
-   return RooCmdArg("RenameConflictNodes", ro, 0, 0, 0, suffix, nullptr, nullptr, nullptr);
+   return RooCmdArg("RenameConflictNodes", renameOrigNodes, 0, 0, 0, suffix, nullptr, nullptr, nullptr);
 }
 RooCmdArg RecycleConflictNodes(bool flag)
 {

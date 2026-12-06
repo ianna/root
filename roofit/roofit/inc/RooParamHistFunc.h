@@ -21,13 +21,16 @@
 #include "RooDataHist.h"
 #include <list>
 
-class RooParamHistFunc : public RooAbsReal {
+class R__DEPRECATED(6, 46,
+                    "Its functionality is too close to the HistFactory classes. Please use the HistFactory class "
+                    "ParamHistFunc instead, multiplying it with a RooHistFunc, as shown in the rf709_BarlowBeeston "
+                    "tutorial.") RooParamHistFunc : public RooAbsReal {
 public:
   RooParamHistFunc() {} ;
   RooParamHistFunc(const char *name, const char *title, RooDataHist &dh, const RooAbsArg &x,
                    const RooParamHistFunc *paramSource = nullptr, bool paramRelative = true);
   RooParamHistFunc(const RooParamHistFunc& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooParamHistFunc(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooParamHistFunc(*this,newname); }
 
   std::list<double>* binBoundaries(RooAbsRealLValue& /*obs*/, double /*xlo*/, double /*xhi*/) const override ;
   std::list<double>* plotSamplingHint(RooAbsRealLValue& obs, double xlo, double xhi) const override ;
@@ -55,7 +58,7 @@ public:
   RooListProxy  _x ;
   RooListProxy _p ;
   RooDataHist _dh ;
-  bool _relParam ;
+  bool _relParam = false;
 
   double evaluate() const override ;
 

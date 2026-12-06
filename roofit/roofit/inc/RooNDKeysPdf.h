@@ -81,7 +81,7 @@ public:
   RooNDKeysPdf(const RooNDKeysPdf& other, const char* name=nullptr);
   ~RooNDKeysPdf() override;
 
-  TObject* clone(const char* newname) const override { return new RooNDKeysPdf(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooNDKeysPdf(*this,newname); }
 
   Int_t getAnalyticalIntegral(RooArgSet& allVars, RooArgSet& analVars, const char* rangeName=nullptr) const override ;
   double analyticalIntegral(Int_t code, const char* rangeName=nullptr) const override ;
@@ -89,10 +89,10 @@ public:
   TMatrixD getWeights(const int &k) const;
 
   struct BoxInfo {
-    bool filled;
-    bool netFluxZ;
-    double nEventsBW;
-    double nEventsBMSW;
+    bool filled = false;
+    bool netFluxZ = false;
+    double nEventsBW = 0.0;
+    double nEventsBMSW = 0.0;
     std::vector<double> xVarLo, xVarHi;
     std::vector<double> xVarLoM3s, xVarLoP3s, xVarHiM3s, xVarHiP3s;
     std::map<Int_t,bool> bpsIdcs;
@@ -119,7 +119,7 @@ protected:
   void sortDataIndices(BoxInfo *bi = nullptr);
   void calculateBandWidth();
   double gauss(std::vector<double> &x, std::vector<std::vector<double>> &weights) const;
-  void loopRange(std::vector<double> &x, std::vector<Int_t> &indices) const;
+  void loopRange(std::vector<double> &x, std::vector<Int_t> &ibMap) const;
   void boxInfoInit(BoxInfo *bi, const char *rangeName, Int_t code) const;
   RooDataSet *createDatasetFromHist(const RooArgList &varList, const TH1 &hist) const;
   void updateRho() const;
@@ -129,14 +129,14 @@ protected:
     const_cast<RooNDKeysPdf*>(this)->calculateBandWidth();
   }
 
-  mutable TString _options;
-  double _widthFactor;
-  double _nSigma;
+  TString _options;
+  double _widthFactor = 0.0;
+  double _nSigma = 0.0;
 
   bool _fixedShape{false};
   bool _mirror{false};
-  bool _debug{false};   //!
-  bool _verbose{false}; //!
+  bool _debug{false};   ///<!
+  bool _verbose{false}; ///<!
 
   Int_t _nDim{0};
   Int_t _nEvents{0};
@@ -150,9 +150,9 @@ protected:
   std::vector<TVectorD> _dataPtsR;
   std::vector<std::vector<double> > _weights0;            // Plain weights
   std::vector<std::vector<double> > _weights1;            // Weights for adaptive kernels
-  std::vector<std::vector<double> >* _weights{nullptr};   //! Weights to be used. Points either to _weights0 or _weights1
+  std::vector<std::vector<double> >* _weights{nullptr};   ///<! Weights to be used. Points either to _weights0 or _weights1
 
-  std::vector<itVec> _sortTVIdcs; //!
+  std::vector<itVec> _sortTVIdcs; ///<!
 
   mutable std::vector<double> _rho;
   RooArgSet _dataVars;
@@ -189,9 +189,9 @@ protected:
   TVectorD* _dx{nullptr};
   double _sigmaAvgR{0.};
 
-  bool _rotate;
-  bool _sortInput;
-  Int_t _nAdpt;
+  bool _rotate = false;
+  bool _sortInput = false;
+  Int_t _nAdpt = 0;
 
   RooChangeTracker *_tracker{nullptr}; //
 

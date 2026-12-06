@@ -25,9 +25,6 @@ repeated applications of generate-and-fit operations on a workspace
 **/
 
 
-
-#include "Riostream.h"
-
 #include "RooStudyPackage.h"
 #include "RooWorkspace.h"
 #include "RooAbsStudy.h"
@@ -37,7 +34,10 @@ repeated applications of generate-and-fit operations on a workspace
 #include "TRandom2.h"
 #include "RooRandom.h"
 #include "TMath.h"
-#include "TEnv.h"
+
+#include <list>
+#include <string>
+#include <ostream>
 
 using std::list, std::string;
 
@@ -178,17 +178,6 @@ Int_t RooStudyPackage::initRandom()
   TRandom2 random(0);
   //gRandom->SetSeed(0) ;
   Int_t seed = random.Integer(TMath::Limits<Int_t>::Max()) ;
-
-  // get worker number
-  TString  worknumber = gEnv->GetValue("ProofServ.Ordinal","undef");
-  int iworker = -1;
-  if (worknumber != "undef")
-     iworker = int( worknumber.Atof()*10 + 0.1);
-
-  if (iworker >= 0)  {
-     for (int i = 0; i <= iworker; ++i )
-        seed = random.Integer( TMath::Limits<Int_t>::Max() );
-  }
 
   RooRandom::randomGenerator()->SetSeed(seed) ;
   gRandom->SetSeed(seed) ;

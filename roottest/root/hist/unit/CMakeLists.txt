@@ -1,0 +1,1 @@
+ROOT_ADD_GTEST(THn THn.cxx LIBRARIES Core Hist)

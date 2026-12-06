@@ -11,6 +11,8 @@
 
 add_definitions("-ObjC++")
 
+find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+
 # Dictionary not needed.
 ROOT_LINKER_LIBRARY(GQuartz
     src/QuartzFillArea.mm
@@ -19,8 +21,21 @@ ROOT_LINKER_LIBRARY(GQuartz
     src/QuartzText.mm
     src/QuartzUtils.mm
   LIBRARIES
-    "-framework Cocoa"
+    ${COCOA_FRAMEWORK}
   DEPENDENCIES
     Core
     MathCore
+)
+
+target_sources(GQuartz
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/
+  FILES
+    inc/QuartzFillArea.h
+    inc/QuartzLine.h
+    inc/QuartzMarker.h
+    inc/QuartzText.h
+    inc/QuartzUtils.h
 )

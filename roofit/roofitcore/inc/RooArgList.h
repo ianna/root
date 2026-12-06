@@ -101,7 +101,7 @@ public:
   RooArgList(const RooArgList& other, const char *name="");
   /// Move constructor.
   RooArgList(RooArgList && other) : RooAbsCollection(std::move(other)) {}
-  TObject* clone(const char* newname) const override { return new RooArgList(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooArgList(*this,newname); }
   TObject* create(const char* newname) const override { return new RooArgList(newname); }
   RooArgList& operator=(const RooArgList& other) { RooAbsCollection::operator=(other) ; return *this ; }
 
@@ -140,7 +140,7 @@ private:
   void processArg(RooAbsArg* arg) { add(*arg); }
   template<class Arg_t>
   void processArg(Arg_t && arg) {
-    assert_is_no_temporary(std::forward<Arg_t>(arg));
+    assert_is_no_temporary<Arg_t>();
     add(arg);
   }
   void processArg(const char* name) { _name = name; }

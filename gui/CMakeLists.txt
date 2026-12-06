@@ -10,8 +10,14 @@ add_subdirectory(fitpanel)
 add_subdirectory(guibuilder)
 add_subdirectory(guihtml)
 add_subdirectory(recorder)
-if(proof)
-   add_subdirectory(sessionviewer)
+add_subdirectory(treemap)
+
+if(qt6canv)
+  add_subdirectory(qt6canvas)
+endif()
+
+if(gtk4canv)
+  add_subdirectory(gtk4canvas)
 endif()
 
 if(webgui)

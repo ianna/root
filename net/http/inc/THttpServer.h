@@ -45,7 +45,7 @@ protected:
    TString fTopName{"ROOT"}; ///<! name of top folder, default - "ROOT"
    TString fJSROOT;          ///<! location of external JSROOT files
 
-   std::map<std::string, std::string> fLocations; ///<! list of local directories, which could be accessed via server
+   std::map<std::string, std::vector<std::string>> fLocations; ///<! local directories served, per prefix
 
    std::string fDefaultPage;     ///<! file name for default page name
    std::string fDefaultPageCont; ///<! content of default html page
@@ -81,7 +81,7 @@ public:
    THttpServer(const char *engine = "http:8080");
    virtual ~THttpServer();
 
-   Bool_t CreateEngine(const char *engine);
+   virtual Bool_t CreateEngine(const char *engine);
 
    Bool_t IsAnyEngine() const { return fEngines.GetSize() > 0; }
 
@@ -93,6 +93,10 @@ public:
    Bool_t IsReadOnly() const;
 
    void SetReadOnly(Bool_t readonly = kTRUE);
+
+   Bool_t IsAllowPostObject() const;
+
+   void SetAllowPostObject(Bool_t allow_post_obj);
 
    Bool_t IsWSOnly() const;
 
@@ -132,6 +136,8 @@ public:
    void SetJSROOT(const char *location);
 
    void AddLocation(const char *prefix, const char *path);
+
+   void AppendLocation(const char *prefix, const char *path);
 
    void SetDefaultPage(const std::string &filename = "");
 

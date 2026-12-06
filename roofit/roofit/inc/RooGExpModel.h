@@ -41,7 +41,7 @@ public:
 
   RooGExpModel(const char *name, const char *title, RooAbsRealLValue& x,
           RooAbsReal& sigma, RooAbsReal& rlife,
-          RooAbsReal& srSF,
+          RooAbsReal& rsSF,
           bool nlo=false, Type type=Normal) ;
 
   RooGExpModel(const char *name, const char *title, RooAbsRealLValue& x,
@@ -52,7 +52,7 @@ public:
 
 
   RooGExpModel(const RooGExpModel& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooGExpModel(*this,newname) ; }
+  TObject* clone(const char* newname=nullptr) const override { return new RooGExpModel(*this,newname) ; }
 
   Int_t basisCode(const char* name) const override ;
   Int_t getAnalyticalIntegral(RooArgSet& allVars, RooArgSet& analVars, const char* rangeName=nullptr) const override ;
@@ -95,8 +95,8 @@ private:
   RooRealProxy ssf ;
   RooRealProxy rsf ;
 
-  bool _flip ;
-  bool _nlo ;
+  bool _flip = false;
+  bool _nlo = false;
   bool _flatSFInt = false;
   bool _asympInt = false;  // added FMV,07/24/03
 

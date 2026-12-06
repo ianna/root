@@ -18,7 +18,6 @@
 #include "TGeoMatrix.h"
 #include "TMath.h"
 
-ClassImp(TGeoArb8);
 
 /** \class TGeoArb8
 \ingroup Trapezoids
@@ -1384,7 +1383,6 @@ void TGeoArb8::Safety_v(const Double_t *points, const Bool_t *inside, Double_t *
       safe[i] = Safety(&points[3 * i], inside[i]);
 }
 
-ClassImp(TGeoTrap);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Default ctor
@@ -1972,7 +1970,6 @@ void TGeoTrap::Safety_v(const Double_t *points, const Bool_t *inside, Double_t *
       safe[i] = Safety(&points[3 * i], inside[i]);
 }
 
-ClassImp(TGeoGtra);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Default ctor
@@ -2100,7 +2097,7 @@ TGeoGtra::DistFromOutside(const Double_t *point, const Double_t *dir, Int_t iact
 {
    if (iact < 3 && safe) {
       // compute safe distance
-      *safe = Safety(point, kTRUE);
+      *safe = Safety(point, kFALSE);
       if (iact == 0)
          return TGeoShape::Big();
       if (iact == 1 && step < *safe)

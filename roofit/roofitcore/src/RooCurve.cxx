@@ -46,15 +46,19 @@ To retrieve a RooCurve from a RooPlot, use RooPlot::getCurve().
 #include "RooProduct.h"
 #include "RooConstVar.h"
 
-#include "Riostream.h"
 #include "TMath.h"
 #include "TAxis.h"
 #include "TMatrixD.h"
 #include "TVectorD.h"
 #include "Math/Util.h"
+
 #include <iomanip>
 #include <deque>
 #include <algorithm>
+#include <ostream>
+#include <list>
+#include <vector>
+#include <cmath>
 
 using std::ostream, std::list, std::vector, std::min;
 
@@ -69,7 +73,7 @@ struct Point {
 
 inline Point getPoint(TGraph const &gr, int i)
 {
-   Point p;
+   Point p{};
    gr.GetPoint(i, p.x, p.y);
    return p;
 }

@@ -19,10 +19,10 @@
 #include "RooAbsPdf.h"
 #include "RooRealProxy.h"
 #include "RooSetProxy.h"
-#include "RooAICRegistry.h"
 #include "RooDataHist.h"
 
 #include <list>
+#include <vector>
 
 class RooRealVar;
 class RooAbsReal;
@@ -37,7 +37,7 @@ public:
   RooHistPdf(const char *name, const char *title, const RooArgList& pdfObs, const RooArgList& histObs,
              std::unique_ptr<RooDataHist> dhist, int intOrder=0);
   RooHistPdf(const RooHistPdf& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooHistPdf(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooHistPdf(*this,newname); }
 
   RooDataHist& dataHist()  {
     // Return RooDataHist that is represented
@@ -47,10 +47,6 @@ public:
     // Return RooDataHist that is represented
     return *_dataHist ;
   }
-
-  /// Replaces underlying RooDataHist with a clone, which is now owned, and returns the clone.
-  /// If the underlying RooDataHist is already owned, then that is returned instead of being cloned.
-  RooDataHist* cloneAndOwnDataHist(const char* newname="");
 
   void setInterpolationOrder(Int_t order) {
     // Set histogram interpolation order
@@ -95,6 +91,8 @@ public:
 
   void doEval(RooFit::EvalContext &) const override;
 
+  RooArgSet const &getHistObsList() const { return _histObsList; }
+
   RooArgSet const &variables() const { return _pdfObsList; }
 
 protected:
@@ -111,7 +109,6 @@ protected:
   RooSetProxy _pdfObsList;                     ///< List of observables mapped onto histogram observables
   RooDataHist* _dataHist = nullptr;            ///< Unowned pointer to underlying histogram
   std::unique_ptr<RooDataHist> _ownedDataHist; ///<! Owned pointer to underlying histogram
-  mutable RooAICRegistry _codeReg ;            ///<! Auxiliary class keeping tracking of analytical integration code
   Int_t _intOrder = 0;                         ///< Interpolation order
   bool _cdfBoundaries = false;                 ///< Use boundary conditions for CDFs.
   mutable double _totVolume = 0.0;             ///<! Total volume of space (product of ranges of observables)
@@ -145,10 +142,21 @@ private:
                                              double xlo,
                                              double xhi);
 
+  static std::vector<double> histogramBoundariesInPlotObs(RooDataHist const &dataHist, RooArgSet const &pdfObsList,
+                                                          RooArgSet const &histObsList, RooAbsRealLValue &obs,
+                                                          double xlo, double xhi);
+
   inline void initializeOwnedDataHist(std::unique_ptr<RooDataHist> &&dataHist)
   {
-     _ownedDataHist = std::move(dataHist);
+     // The constructor may already have taken ownership of a sanitized clone
+     // of the input histogram (see clampNegativeBins()). In that case, the
+     // clone stays and the original histogram can be disposed of.
+     if (!_ownedDataHist) {
+        _ownedDataHist = std::move(dataHist);
+     }
   }
+
+  void clampNegativeBins();
 
   ClassDefOverride(RooHistPdf,4) // Histogram based PDF
 };

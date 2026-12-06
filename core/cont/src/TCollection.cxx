@@ -63,7 +63,6 @@ for (auto br : TRangeDynCast<TBranch>( tree->GetListOfBranches() )) {
 */
 
 #include "TCollection.h"
-#include "Varargs.h"
 #include "TBuffer.h"
 #include "TClass.h"
 #include "TROOT.h"
@@ -75,6 +74,9 @@ for (auto br : TRangeDynCast<TBranch>( tree->GetListOfBranches() )) {
 #include "TError.h"
 #include "TSystem.h"
 #include "TObjArray.h"
+#include "TMathBase.h"
+
+#include <cstdarg>
 #include <iostream>
 #include <sstream>
 
@@ -87,8 +89,6 @@ TObjectTable  *TCollection::fgGarbageCollection = nullptr;
 Bool_t         TCollection::fgEmptyingGarbage   = kFALSE;
 Int_t          TCollection::fgGarbageStack      = 0;
 
-ClassImp(TCollection);
-ClassImp(TIter);
 
 #ifdef R__CHECK_COLLECTION_MULTI_ACCESS
 
@@ -236,13 +236,13 @@ void TCollection::AddAll(const TCollection *col)
 /// Add all arguments to the collection. The list of objects must be
 /// terminated by 0, e.g.: l.AddVector(o1, o2, o3, o4, 0);
 
-void TCollection::AddVector(TObject *va_(obj1), ...)
+void TCollection::AddVector(TObject *obj1, ...)
 {
    va_list ap;
-   va_start(ap, va_(obj1));
+   va_start(ap, obj1);
    TObject *obj;
 
-   Add(va_(obj1));
+   Add(obj1);
    while ((obj = va_arg(ap, TObject *)))
       Add(obj);
    va_end(ap);
@@ -676,17 +676,17 @@ void TCollection::Streamer(TBuffer &b)
 /// objects using a single key specify a name and set option to
 /// TObject::kSingleKey (i.e. 1).
 
-Int_t TCollection::Write(const char *name, Int_t option, Int_t bsize) const
+Int_t TCollection::Write(const char *name, Int_t option, Int_t bufsize) const
 {
    if ((option & kSingleKey)) {
-      return TObject::Write(name, option, bsize);
+      return TObject::Write(name, option, bufsize);
    } else {
       option &= ~kSingleKey;
       Int_t nbytes = 0;
       TIter next(this);
       TObject *obj;
       while ((obj = next())) {
-         nbytes += obj->Write(name, option, bsize);
+         nbytes += obj->Write(name, option, bufsize);
       }
       return nbytes;
    }
@@ -700,9 +700,9 @@ Int_t TCollection::Write(const char *name, Int_t option, Int_t bsize) const
 /// objects using a single key specify a name and set option to
 /// TObject::kSingleKey (i.e. 1).
 
-Int_t TCollection::Write(const char *name, Int_t option, Int_t bsize)
+Int_t TCollection::Write(const char *name, Int_t option, Int_t bufsize)
 {
-   return ((const TCollection*)this)->Write(name,option,bsize);
+   return ((const TCollection*)this)->Write(name,option,bufsize);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

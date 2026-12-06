@@ -55,10 +55,12 @@ Here is the list of available options:
   - F: File browser
   - E: Text Editor
   - H: HTML browser C: Canvas I: I/O redirection
-  - P: Proof
   - G: GL viewer
 
 */
+
+#include <ROOT/RNTuple.hxx>
+#include <ROOT/RNTupleClassicBrowse.hxx>
 
 #include "TROOT.h"
 #include "TSystem.h"
@@ -72,7 +74,6 @@ Here is the list of available options:
 #include "TGLayout.h"
 #include "TGSplitter.h"
 #include "TGStatusBar.h"
-#include "Varargs.h"
 #include "TInterpreter.h"
 #include "TGFileDialog.h"
 #include "TObjString.h"
@@ -91,7 +92,10 @@ Here is the list of available options:
 #include "Getline.h"
 #include "TVirtualX.h"
 #include "strlcpy.h"
-#include "snprintf.h"
+
+#include <cstdio>
+
+#include <cstdarg>
 
 #ifdef WIN32
 #include <TWin32SplashThread.h>
@@ -110,7 +114,6 @@ static const char *gPluginFileTypes[] = {
 };
 
 
-ClassImp(TRootBrowser);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create browser with a specified width and height.
@@ -163,6 +166,11 @@ TRootBrowser::TRootBrowser(TBrowser *b, const char *name, Int_t x, Int_t y,
 
 void TRootBrowser::CreateBrowser(const char *name)
 {
+   static bool hasRNTupleBrowsing __attribute__((unused)) = []() {
+      ROOT::RNTuple::Class()->SetBrowse(ROOT::Internal::BrowseRNTuple);
+      return true;
+   }();
+
    // Create the actual interface.
 
    fVf = new TGVerticalFrame(this, 100, 100);
@@ -203,7 +211,6 @@ void TRootBrowser::CreateBrowser(const char *name)
    fMenuFile->AddSeparator();
    fMenuFile->AddEntry("New &Editor\tCtrl+E", kNewEditor);
    fMenuFile->AddEntry("New &Canvas\tCtrl+C", kNewCanvas);
-   fMenuFile->AddEntry("New &HTML\tCtrl+H", kNewHtml);
    fMenuFile->AddSeparator();
    fMenuExecPlugin = new TGPopupMenu(fClient->GetRoot());
    fMenuExecPlugin->AddEntry("&Macro...", kExecPluginMacro);
@@ -219,9 +226,6 @@ void TRootBrowser::CreateBrowser(const char *name)
                       "HandleMenu(Int_t)");
    fPreMenuFrame->AddFrame(fMenuBar, fLH2);
    fTopMenuFrame->AddFrame(fPreMenuFrame, fLH0);
-
-   if (!TClass::GetClass("TGHtmlBrowser"))
-      fMenuFile->DisableEntry(kNewHtml);
 
    fMenuFrame = new TGHorizontalFrame(fTopMenuFrame, 100, 20, kRaisedFrame);
    fTopMenuFrame->AddFrame(fMenuFrame, fLH5);
@@ -788,11 +792,6 @@ void TRootBrowser::HandleMenu(Int_t id)
       case kNewCanvas:
          ExecPlugin("", "", "new TCanvas()", 1);
          break;
-      case kNewHtml:
-         cmd.Form("new TGHtmlBrowser(\"%s\", gClient->GetRoot())",
-                  gEnv->GetValue("Browser.StartUrl", "http://root.cern.ch"));
-         ExecPlugin("HTML", "", cmd.Data(), 1);
-         break;
       case kExecPluginMacro:
          {
             static TString dir(".");
@@ -871,17 +870,6 @@ void TRootBrowser::InitPlugins(Option_t *opt)
          ++fNbInitPlugins;
       }
 
-      // HTML plugin...
-      if (opt[i] == 'H') {
-         if (gSystem->Load("libGuiHtml") >= 0) {
-            cmd.Form("new TGHtmlBrowser(\"%s\", gClient->GetRoot());",
-                     gEnv->GetValue("Browser.StartUrl",
-                     "https://root.cern.ch/doc/master/classes.html"));
-            ExecPlugin("HTML", 0, cmd.Data(), 1);
-            ++fNbInitPlugins;
-         }
-      }
-
       // Canvas plugin...
       if (opt[i] == 'C') {
          cmd.Form("new TCanvas();");
@@ -896,12 +884,6 @@ void TRootBrowser::InitPlugins(Option_t *opt)
          ++fNbInitPlugins;
       }
 
-      // PROOF plugin...
-      if (opt[i] == 'P') {
-         cmd.Form("new TSessionViewer();");
-         ExecPlugin("PROOF", 0, cmd.Data(), 1);
-         ++fNbInitPlugins;
-      }
    }
    // --- Right bottom area
 

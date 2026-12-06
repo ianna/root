@@ -39,7 +39,7 @@ public:
   void setAnaIntZ(double z) { _z = z ; }
 
   RooMultiVarGaussian(const RooMultiVarGaussian& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooMultiVarGaussian(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooMultiVarGaussian(*this,newname); }
 
   Int_t getAnalyticalIntegral(RooArgSet& allVars, RooArgSet& analVars, const char* rangeName=nullptr) const override ;
   double analyticalIntegral(Int_t code, const char* rangeName=nullptr) const override ;
@@ -56,9 +56,9 @@ public:
   class AnaIntData {
   public:
     TMatrixD    S22bar ;
-    double    S22det ;
+    double S22det = 0.0;
     std::vector<int> pmap ;
-    Int_t       nint ;
+    Int_t nint = 0;
   } ;
 
   class GenData {
@@ -100,11 +100,11 @@ protected:
   RooListProxy _mu ;
   TMatrixDSym _cov ;
   TMatrixDSym _covI ;
-  double    _det ;
-  double    _z ;
+  double _det = 0.0;
+  double _z = 0.0;
 
   void syncMuVec() const ;
-  mutable TVectorD _muVec ; //! Do not persist
+  mutable TVectorD _muVec ; ///<! Do not persist
 
   double evaluate() const override ;
 

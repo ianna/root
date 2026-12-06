@@ -45,18 +45,14 @@ namespace cling {
     ///
     clang::Expr* m_UnresolvedCopyArray;
 
-    bool m_isChildInterpreter;
-
 public:
     ///\ brief Constructs the return synthesizer.
     ///
     ///\param[in] S - The semantic analysis object.
-    ///\param[in] isChildInterpreter - flag to control if it is called
-    /// from a child or parent Interpreter
     ///
-    ValueExtractionSynthesizer(clang::Sema* S, bool isChildInterpreter);
+    ValueExtractionSynthesizer(clang::Sema* S);
 
-    virtual ~ValueExtractionSynthesizer();
+    ~ValueExtractionSynthesizer() override;
 
     Result Transform(clang::Decl* D) override;
 

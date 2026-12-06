@@ -9,12 +9,11 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 
-#include "v5/TF1Data.h"
+#include "ROOT/v5/TF1Data.h"
 
 #include "TBuffer.h"
 #include "TH1.h"
 
-ClassImp(ROOT::v5::TF1Data);
 
 namespace ROOT {
 

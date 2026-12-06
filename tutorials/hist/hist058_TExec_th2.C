@@ -29,38 +29,39 @@ void hist058_TExec_th2()
       return;
    }
 
-   int px = gPad->GetEventX();
-   int py = gPad->GetEventY();
-   float uxmin = gPad->GetUxmin();
-   float uxmax = gPad->GetUxmax();
-   int pxmin = gPad->XtoAbsPixel(uxmin);
-   int pxmax = gPad->XtoAbsPixel(uxmax);
-   TObject *select = gPad->GetSelected();
-   TCanvas *c2 = (TCanvas *)gROOT->GetListOfCanvases()->FindObject("c2");
-
-   gPad->GetCanvas()->FeedbackMode(kTRUE);
-
-   int pyold = gPad->GetUniqueID(); // misuse of pad unique for last draw position
-
-   if (pyold && c2) {
-      // erase line at old position
-      gVirtualX->DrawLine(pxmin, pyold, pxmax, pyold);
-      gPad->SetUniqueID(0);
-   }
-
-   TH2 *h = dynamic_cast<TH2 *>(select);
+   TH2 *h = dynamic_cast<TH2 *>(gPad->GetSelected());
    if (!h)
       return;
 
-   // erase old position and draw a line at current position
-   gVirtualX->DrawLine(pxmin, py, pxmax, py);
-   gPad->SetUniqueID(py);
+   Double_t py = gPad->AbsPixeltoY(gPad->GetEventY());
+   Double_t xmin = gPad->GetUxmin();
+   Double_t xmax = gPad->GetUxmax();
+   Double_t ymin = gPad->GetUymin();
+   Double_t ymax = gPad->GetUymax();
+   Int_t biny = h->GetYaxis()->FindBin(py);
 
-   Float_t upy = gPad->AbsPixeltoY(py);
-   Float_t y = gPad->PadtoY(upy);
+   if ((py >= ymin) && (py <= ymax)) {
+      ymin = h->GetYaxis()->GetBinLowEdge(biny);
+      ymax = h->GetYaxis()->GetBinUpEdge(biny);
+   } else {
+      xmax = xmin; // paint dummy rect to remove previous one
+      ymax = ymin;
+      biny = -1;
+   }
+
+   gPad->PaintBox(xmin, ymin, xmax, ymax, "ilhist058");
+
+   gPad->Update();
+
+   if (biny < 0)
+      return;
+
+   auto c2 = static_cast<TCanvas *>(gROOT->GetListOfCanvases()->FindObject("c2"));
+
+   // remember active pad and restore it when leave function
+   TVirtualPad::TContext ctxt;
 
    // create or set the new canvas c2
-   auto padsav = gPad;
    if (c2)
       delete c2->GetPrimitive("Projection");
    else
@@ -69,12 +70,9 @@ void hist058_TExec_th2()
    c2->cd();
 
    // draw slice corresponding to mouse position
-   Int_t biny = h->GetYaxis()->FindBin(y);
    TH1D *hp = h->ProjectionX("", biny, biny);
    hp->SetName("Projection");
    hp->SetTitle(TString::Format("Projection of biny=%d", biny));
    hp->Fit("gaus", "ql");
    c2->Update();
-
-   padsav->cd();
 }

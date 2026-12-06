@@ -1,5 +1,4 @@
 /// \file ROOT/RError.hxx
-/// \ingroup Base
 /// \author Jakob Blomer <jblomer@cern.ch>
 /// \date 2019-12-11
 
@@ -59,9 +58,9 @@ private:
 
 public:
    /// Used by R__FAIL
-   RError(std::string_view message, RLocation &&sourceLocation);
+   RError(std::string_view message, const RLocation &sourceLocation);
    /// Used by R__FORWARD_RESULT
-   void AddFrame(RLocation &&sourceLocation);
+   void AddFrame(const RLocation &sourceLocation);
    /// Add more information to the diagnostics
    void AppendToMessage(std::string_view info) { fMessage += info; }
    /// Format a dignostics report, e.g. for an exception message
@@ -77,11 +76,36 @@ public:
 */
 // clang-format on
 class RException : public std::runtime_error {
-   RError fError;
+   std::optional<RError> fError;
 
 public:
    explicit RException(const RError &error) : std::runtime_error(error.GetReport()), fError(error) {}
-   const RError &GetError() const { return fError; }
+   RException(const RException &other) noexcept : std::runtime_error(other)
+   {
+      // A copy constructor of an exception should not throw; otherwise, during `throw RException(...)`,
+      // a second exception may be thrown that would immediately terminate the program.
+      // The fError member may throw due to the memory allocation in its string and vector members.
+      try {
+         fError = other.fError;
+      } catch (...) {
+         // OOM? Leave fError unset.
+         (void)fError;
+      }
+   }
+   RException(RException &&other) = default;
+   RException &operator=(RException &&other) = default;
+   RException &operator=(const RException &other) = default;
+
+   const RError &GetError() const
+   {
+      if (!fError) {
+         static const RError gOomError = RError("invalid fError in exception, possibly out of memory'",
+                                                {R__LOG_PRETTY_FUNCTION, __FILE__, __LINE__});
+
+         return gOomError;
+      }
+      return *fError;
+   }
 };
 
 // clang-format off
@@ -90,7 +114,7 @@ public:
 \ingroup Base
 \brief Common handling of the error case for RResult<T> (T != void) and RResult<void>
 
-RResultBase captures a possible runtime error that might have occured.  If the RResultBase leaves the scope unchecked,
+RResultBase captures a possible runtime error that might have occurred.  If the RResultBase leaves the scope unchecked,
 it will throw an exception.  RResultBase should only be allocated on the stack, which is helped by deleting the
 new operator.  RResultBase is movable but not copyable to avoid throwing multiple exceptions about the same failure.
 */
@@ -125,12 +149,13 @@ public:
    void Throw();
 
    /// Used by R__FORWARD_ERROR in order to keep track of the stack trace.
-   static RError ForwardError(RResultBase &&result, RError::RLocation &&sourceLocation)
+   [[nodiscard]]
+   static RError ForwardError(const RResultBase &result, const RError::RLocation &sourceLocation)
    {
       if (!result.fError) {
-         return RError("internal error: attempt to forward error of successful operation", std::move(sourceLocation));
+         return RError("internal error: attempt to forward error of successful operation", sourceLocation);
       }
-      result.fError->AddFrame(std::move(sourceLocation));
+      result.fError->AddFrame(sourceLocation);
       return *result.fError;
    }
 }; // class RResultBase
@@ -189,15 +214,15 @@ RResult<T>::Unwrap() can be used as a short hand for
 int value = FuncThatReturnsRResultOfInt().Unwrap();  // may throw
 ~~~
 
-There is no implict operator that converts RResult<T> to T. This is intentional to make it clear in the calling code
+There is no implicit operator that converts RResult<T> to T. This is intentional to make it clear in the calling code
 where an exception may be thrown.
 */
 // clang-format on
 template <typename T>
 class RResult : public RResultBase {
 private:
-   /// The result value in case of successful execution
-   T fValue;
+   /// The result value, only present in case of successful execution.
+   std::optional<T> fValue;
 
    // Ensure accessor methods throw in case of errors
    inline void ThrowOnError()
@@ -224,13 +249,11 @@ public:
    RResult &operator=(const RResult &other) = delete;
    RResult &operator=(RResult &&other) = default;
 
-   ~RResult() = default;
-
    /// Used by R__FORWARD_RESULT in order to keep track of the stack trace in case of errors
-   RResult &Forward(RError::RLocation &&sourceLocation)
+   RResult &Forward(const RError::RLocation &sourceLocation)
    {
       if (fError)
-         fError->AddFrame(std::move(sourceLocation));
+         fError->AddFrame(sourceLocation);
       return *this;
    }
 
@@ -239,7 +262,7 @@ public:
    const T &Inspect()
    {
       ThrowOnError();
-      return fValue;
+      return *fValue;
    }
 
    /// If the operation was successful, returns the inner type by value.
@@ -252,7 +275,7 @@ public:
    T Unwrap()
    {
       ThrowOnError();
-      return std::move(fValue);
+      return std::move(*fValue);
    }
 
    explicit operator bool() { return Check(); }
@@ -277,10 +300,10 @@ public:
    ~RResult() = default;
 
    /// Used by R__FORWARD_RESULT in order to keep track of the stack trace in case of errors
-   RResult &Forward(RError::RLocation &&sourceLocation)
+   RResult &Forward(const RError::RLocation &sourceLocation)
    {
       if (fError)
-         fError->AddFrame(std::move(sourceLocation));
+         fError->AddFrame(sourceLocation);
       return *this;
    }
 
@@ -300,7 +323,7 @@ public:
 /// Short-hand to return an RResult<T> value from a subroutine to the calling stack frame
 #define R__FORWARD_RESULT(res) std::move(res.Forward({R__LOG_PRETTY_FUNCTION, __FILE__, __LINE__}))
 /// Short-hand to return an RResult<T> in an error state (i.e. after checking)
-#define R__FORWARD_ERROR(res) res.ForwardError(std::move(res), {R__LOG_PRETTY_FUNCTION, __FILE__, __LINE__})
+#define R__FORWARD_ERROR(res) res.ForwardError(res, {R__LOG_PRETTY_FUNCTION, __FILE__, __LINE__})
 
 } // namespace ROOT
 

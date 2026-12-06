@@ -9,7 +9,7 @@
 /// \date April 2024
 /// \author The ROOT Team
 
-// NOTE: The RNTuple classes are experimental at this point.
+// NOTE: The RNTupleProcessor and related classes are experimental at this point.
 // Functionality and interface are still subject to changes.
 
 #include <ROOT/RNTupleModel.hxx>
@@ -19,10 +19,6 @@
 #include <TCanvas.h>
 #include <TH1F.h>
 #include <TRandom.h>
-
-// Import classes from the `Experimental` namespace for the time being.
-using ROOT::Experimental::RNTupleOpenSpec;
-using ROOT::Experimental::RNTupleProcessor;
 
 // Number of events to generate for each ntuple.
 constexpr int kNEvents = 10000;
@@ -58,34 +54,26 @@ void Write(std::string_view ntupleName, std::string_view fileName)
    }
 }
 
-void Read(const std::vector<RNTupleOpenSpec> &ntuples)
+void Read(const std::vector<ROOT::RNTupleInputSpec> &ntuples)
 {
    auto c = new TCanvas("c", "RNTupleProcessor Example", 200, 10, 700, 500);
    TH1F hPx("h", "This is the px distribution", 100, -4, 4);
    hPx.SetFillColor(48);
 
-   auto model = ROOT::RNTupleModel::Create();
-   auto ptrPx = model->MakeField<std::vector<float>>("vpx");
+   // The chain-based processor can be created by passing a list of RNTupleInputSpecs, describing the name and location
+   // of each ntuple in the chain.
+   auto processor = ROOT::RNTupleProcessor::CreateChain(ntuples);
 
-   // By passing a model to the processor, we can use the pointers to field values created upon model creation during
-   // processing. When no model is provided, a default model is created based on the first ntuple specified.
-   // Access to the entry values in this case can be achieved through RNTupleProcessor::GetEntry() or through its
-   // iterator.
-   auto processor = RNTupleProcessor::CreateChain(ntuples, std::move(model));
-   int prevProcessorNumber{-1};
+   // Access to the processor's fields is done by first requesting them through RNTupleProcessor::RequestField(). The
+   // returned value can be used to read the current entry's value for that particular field.
+   auto px = processor->RequestField<std::vector<float>>("vpx");
 
-   for (const auto &entry : *processor) {
-      // The RNTupleProcessor provides some additional bookkeeping information. The local entry number is reset each
-      // a new ntuple in the chain is opened for processing.
-      if (static_cast<int>(processor->GetCurrentProcessorNumber()) > prevProcessorNumber) {
-         prevProcessorNumber = processor->GetCurrentProcessorNumber();
-         std::cout << "Processing `ntuple" << prevProcessorNumber + 1 << "` (" << processor->GetNEntriesProcessed()
-                   << " total entries processed so far)" << std::endl;
-      }
-
-      // We can use the pointer to the field obtained while creating our model to read the field's data for the current
-      // entry.
-      for (auto x : *ptrPx) {
+   // The iterator value gives access to the the current entry to process.
+   for (const auto &idx : *processor) {
+      // Load the entry.
+      processor->LoadEntry(idx);
+      // We use the value returned from requesting the field to read its data for the current entry.
+      for (auto x : *px) {
          hPx.Fill(x);
       }
    }
@@ -103,7 +91,7 @@ void ntpl012_processor_chain()
 
    // The ntuples to generate and subsequently process. The model of the first ntuple will be used to construct the
    // entry used by the processor.
-   std::vector<RNTupleOpenSpec> ntuples = {
+   std::vector<ROOT::RNTupleInputSpec> ntuples = {
       {"ntuple1", "ntuple1.root"}, {"ntuple2", "ntuple2.root"}, {"ntuple3", "ntuple3.root"}};
 
    Read(ntuples);

@@ -28,6 +28,9 @@
 /*! \class TMVA::MethodDNN
 \ingroup TMVA
 Deep Neural Network Implementation.
+
+\deprecated MethodDNN and the classes in the TMVA::DNN namespace will be removed in ROOT 6.46. Please train neural
+networks with a dedicated machine learning library instead, and use SOFIE for inference in C++.
 */
 
 #include "TMVA/MethodDNN.h"
@@ -66,9 +69,15 @@ Deep Neural Network Implementation.
 #include <iomanip>
 #include <chrono>
 
+// MethodDNN is deprecated, but still has to be registered until its removal in ROOT 6.46
+#ifdef _MSC_VER
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 REGISTER_METHOD(DNN)
 
-ClassImp(TMVA::MethodDNN);
 
 namespace TMVA
 {
@@ -128,8 +137,8 @@ Bool_t TMVA::MethodDNN::HasAnalysisType(Types::EAnalysisType type,
 
 void TMVA::MethodDNN::Init() {
       Log() << kWARNING
-            << "MethodDNN is deprecated and it will be removed in future ROOT version. "
-               "Please use MethodDL ( TMVA::kDL)"
+            << "MethodDNN is deprecated and will be removed in ROOT 6.46. Please train neural networks with a "
+               "dedicated machine learning library instead, and use SOFIE for inference in C++."
             << Endl;
 
 }
@@ -471,13 +480,11 @@ void TMVA::MethodDNN::ProcessOptions()
 
    if (fArchitectureString == "CPU") {
 #ifndef DNNCPU // Included only if DNNCPU flag is _not_ set.
-      Log() << kERROR << "Multi-core CPU backend not enabled. Please make sure "
-                         "you have a BLAS implementation and it was successfully "
-                         "detected by CMake as well that the imt CMake flag is set."
+      Log() << kERROR << "Multi-core CPU backend not enabled. Please build ROOT with the tmva-cpu "
+                         "option, which requires a BLAS implementation and the imt option."
             << Endl;
-      Log() << kFATAL << "Multi-core CPU backend not enabled. Please make sure "
-                         "you have a BLAS implementation and it was successfully "
-                         "detected by CMake as well that the imt CMake flag is set."
+      Log() << kFATAL << "Multi-core CPU backend not enabled. Please build ROOT with the tmva-cpu "
+                         "option, which requires a BLAS implementation and the imt option."
             << Endl;
 #endif // DNNCPU
    }
@@ -665,13 +672,6 @@ UInt_t TMVA::MethodDNN::GetNumValidationSamples()
 
 void TMVA::MethodDNN::Train()
 {
-   if (fInteractive && fInteractive->NotInitialized()){
-      std::vector<TString> titles = {"Error on training set", "Error on test set"};
-      fInteractive->Init(titles);
-      // JsMVA progress bar maximum (100%)
-      fIPyMaxIter = 100;
-   }
-
    for (TTrainingSettings & settings : fTrainingSettings) {
       size_t nValidationSamples = GetNumValidationSamples();
       size_t nTrainingSamples = GetEventCollection(Types::kTraining).size() - nValidationSamples;
@@ -692,16 +692,12 @@ void TMVA::MethodDNN::Train()
 
    if (fArchitectureString == "GPU") {
        TrainGpu();
-       if (!fExitFromTraining) fIPyMaxIter = fIPyCurrentIter;
-       ExitFromTraining();
        return;
    } else if (fArchitectureString == "OpenCL") {
       Log() << kFATAL << "OpenCL backend not yet supported." << Endl;
       return;
    } else if (fArchitectureString == "CPU") {
       TrainCpu();
-      if (!fExitFromTraining) fIPyMaxIter = fIPyCurrentIter;
-      ExitFromTraining();
       return;
    }
 
@@ -773,8 +769,6 @@ void TMVA::MethodDNN::Train()
 
    TMVA::DNN::Net      net;
    std::vector<double> weights;
-
-   net.SetIpythonInteractive(fInteractive, &fExitFromTraining, &fIPyMaxIter, &fIPyCurrentIter);
 
    net.setInputSize(fNet.GetInputWidth() + 1);
    net.setOutputSize(fNet.GetOutputWidth() + 1);
@@ -900,8 +894,6 @@ void TMVA::MethodDNN::Train()
          }
       }
    }
-   if (!fExitFromTraining) fIPyMaxIter = fIPyCurrentIter;
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -922,10 +914,6 @@ void TMVA::MethodDNN::TrainGpu()
    size_t trainingPhase = 1;
    fNet.Initialize(fWeightInitialization);
    for (TTrainingSettings & settings : fTrainingSettings) {
-
-      if (fInteractive){
-         fInteractive->ClearGraphs();
-      }
 
       TNet<TCuda<>> net(settings.batchSize, fNet);
       net.SetWeightDecay(settings.weightDecay);
@@ -998,15 +986,13 @@ void TMVA::MethodDNN::TrainGpu()
       std::chrono::time_point<std::chrono::system_clock> start, end;
       start = std::chrono::system_clock::now();
 
-      if (!fInteractive) {
-         Log() << std::setw(10) << "Epoch" << " | "
-               << std::setw(12) << "Train Err."
-               << std::setw(12) << "Test  Err."
-               << std::setw(12) << "GFLOP/s"
-               << std::setw(12) << "Conv. Steps" << Endl;
-         std::string separator(62, '-');
-         Log() << separator << Endl;
-      }
+      Log() << std::setw(10) << "Epoch" << " | "
+            << std::setw(12) << "Train Err."
+            << std::setw(12) << "Test  Err."
+            << std::setw(12) << "GFLOP/s"
+            << std::setw(12) << "Conv. Steps" << Endl;
+      std::string separator(62, '-');
+      Log() << separator << Endl;
 
       while (!converged)
       {
@@ -1063,20 +1049,13 @@ void TMVA::MethodDNN::TrainGpu()
             converged = minimizer.HasConverged(testError);
             start = std::chrono::system_clock::now();
 
-            if (fInteractive) {
-               fInteractive->AddPoint(stepCount, trainingError, testError);
-               fIPyCurrentIter = 100.0 * minimizer.GetConvergenceCount()
-                                  / minimizer.GetConvergenceSteps ();
-               if (fExitFromTraining) break;
-            } else {
-               Log() << std::setw(10) << stepCount << " | "
-                     << std::setw(12) << trainingError
-                     << std::setw(12) << testError
-                     << std::setw(12) << nFlops / seconds
-                     << std::setw(12) << minimizer.GetConvergenceCount() << Endl;
-               if (converged) {
-                  Log() << Endl;
-               }
+            Log() << std::setw(10) << stepCount << " | "
+                  << std::setw(12) << trainingError
+                  << std::setw(12) << testError
+                  << std::setw(12) << nFlops / seconds
+                  << std::setw(12) << minimizer.GetConvergenceCount() << Endl;
+            if (converged) {
+               Log() << Endl;
             }
          }
       }
@@ -1113,10 +1092,6 @@ void TMVA::MethodDNN::TrainCpu()
 
    size_t trainingPhase = 1;
    for (TTrainingSettings & settings : fTrainingSettings) {
-
-      if (fInteractive){
-         fInteractive->ClearGraphs();
-      }
 
       Log() << "Training phase " << trainingPhase << " of "
             << fTrainingSettings.size() << ":" << Endl;
@@ -1187,15 +1162,13 @@ void TMVA::MethodDNN::TrainCpu()
       std::chrono::time_point<std::chrono::system_clock> start, end;
       start = std::chrono::system_clock::now();
 
-      if (!fInteractive) {
-         Log() << std::setw(10) << "Epoch" << " | "
-               << std::setw(12) << "Train Err."
-               << std::setw(12) << "Test  Err."
-               << std::setw(12) << "GFLOP/s"
-               << std::setw(12) << "Conv. Steps" << Endl;
-         std::string separator(62, '-');
-         Log() << separator << Endl;
-      }
+      Log() << std::setw(10) << "Epoch" << " | "
+            << std::setw(12) << "Train Err."
+            << std::setw(12) << "Test  Err."
+            << std::setw(12) << "GFLOP/s"
+            << std::setw(12) << "Conv. Steps" << Endl;
+      std::string separator(62, '-');
+      Log() << separator << Endl;
 
       while (!converged)
       {
@@ -1245,12 +1218,6 @@ void TMVA::MethodDNN::TrainCpu()
             //Log the loss value
             fTrainHistory.AddValue("trainingError",stepCount,trainingError);
 
-            if (fInteractive){
-               fInteractive->AddPoint(stepCount, trainingError, testError);
-               fIPyCurrentIter = 100*(double)minimizer.GetConvergenceCount() /(double)settings.convergenceSteps;
-               if (fExitFromTraining) break;
-            }
-
             // Compute numerical throughput.
             std::chrono::duration<double> elapsed_seconds = end - start;
             double seconds = elapsed_seconds.count();
@@ -1260,20 +1227,13 @@ void TMVA::MethodDNN::TrainCpu()
             converged = minimizer.HasConverged(testError);
             start = std::chrono::system_clock::now();
 
-            if (fInteractive) {
-               fInteractive->AddPoint(stepCount, trainingError, testError);
-               fIPyCurrentIter = 100.0 * minimizer.GetConvergenceCount()
-                                  / minimizer.GetConvergenceSteps ();
-               if (fExitFromTraining) break;
-            } else {
-               Log() << std::setw(10) << stepCount << " | "
-                     << std::setw(12) << trainingError
-                     << std::setw(12) << testError
-                     << std::setw(12) << nFlops / seconds
-                     << std::setw(12) << minimizer.GetConvergenceCount() << Endl;
-               if (converged) {
-                  Log() << Endl;
-               }
+            Log() << std::setw(10) << stepCount << " | "
+                  << std::setw(12) << trainingError
+                  << std::setw(12) << testError
+                  << std::setw(12) << nFlops / seconds
+                  << std::setw(12) << minimizer.GetConvergenceCount() << Endl;
+            if (converged) {
+               Log() << Endl;
             }
          }
       }
@@ -1287,9 +1247,8 @@ void TMVA::MethodDNN::TrainCpu()
    }
 
 #else // DNNCPU flag not set.
-   Log() << kFATAL << "Multi-core CPU backend not enabled. Please make sure "
-                      "you have a BLAS implementation and it was successfully "
-                      "detected by CMake as well that the imt CMake flag is set." << Endl;
+   Log() << kFATAL << "Multi-core CPU backend not enabled. Please build ROOT with the tmva-cpu "
+                      "option, which requires a BLAS implementation and the imt option." << Endl;
 #endif // DNNCPU
 }
 

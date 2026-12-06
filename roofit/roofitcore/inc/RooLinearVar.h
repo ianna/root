@@ -32,7 +32,7 @@ public:
   RooLinearVar() {} ;
   RooLinearVar(const char *name, const char *title, RooAbsRealLValue& variable, const RooAbsReal& slope, const RooAbsReal& offset, const char *unit= "") ;
   RooLinearVar(const RooLinearVar& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooLinearVar(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooLinearVar(*this,newname); }
   ~RooLinearVar() override ;
 
   // Parameter value and error accessors
@@ -40,8 +40,8 @@ public:
 
   // Jacobian and limits
   bool hasBinning(const char* name) const override ;
-  const RooAbsBinning& getBinning(const char* name=nullptr, bool verbose=true, bool createOnTheFly=false) const override ;
-  RooAbsBinning& getBinning(const char* name=nullptr, bool verbose=true, bool createOnTheFly=false) override  ;
+  const RooAbsBinning& getBinning(const char* name=nullptr, bool verbose=true, bool createOnTheFly=false, bool shared=true) const override ;
+  RooAbsBinning& getBinning(const char* name=nullptr, bool verbose=true, bool createOnTheFly=false, bool shared=true) override  ;
   std::list<std::string> getBinningNames() const override;
 
   double jacobian() const override ;
@@ -60,7 +60,7 @@ protected:
 
   double evaluate() const override ;
 
-  mutable RooLinTransBinning _binning ;
+  RooLinTransBinning _binning;
   RooLinkedList _altBinning ;              ///<!
   RooTemplateProxy<RooAbsRealLValue> _var; ///< Input observable
   RooRealProxy _slope ;                    ///< Slope of transformation

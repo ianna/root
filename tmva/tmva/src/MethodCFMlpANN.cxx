@@ -89,7 +89,6 @@ using std::stringstream;
 using std::make_pair;
 using std::atoi;
 
-ClassImp(TMVA::MethodCFMlpANN);
 
 
 
@@ -312,7 +311,6 @@ void TMVA::MethodCFMlpANN::Train( void )
 
    delete [] nodes;
 
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

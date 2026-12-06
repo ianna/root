@@ -71,7 +71,7 @@ public:
   // Constructors, assignment etc.
   RooAbsCollection();
   RooAbsCollection(const char *name);
-  virtual TObject* clone(const char* newname) const = 0 ;
+  virtual TObject* clone(const char* newname=nullptr) const = 0 ;
   virtual TObject* create(const char* newname) const = 0 ;
   TObject* Clone(const char* newname=nullptr) const override {
     return clone(newname?newname:GetName()) ;
@@ -215,6 +215,11 @@ public:
 
   /// Find object in the collection, Note: matching by object name, like the find() method
   TObject* FindObject(const TObject* obj) const override { auto arg = dynamic_cast<const RooAbsArg*>(obj); return (arg) ? find(*arg) : nullptr; }
+
+  /// Check if collection contains an argument with a specific name.
+  bool contains(const char* name) const {
+    return find(name);
+  }
 
   /// Check if collection contains an argument with the same name as var.
   /// To check for a specific instance, use containsInstance().
@@ -362,6 +367,8 @@ public:
 
   void useHashMapForFind(bool flag) const;
 
+  void removeConstantParameters();
+
   // For use in the RooArgList/Set(std::vector<RooAbsArgPtrOrDouble> const&) constructor.
   // Can be replaced with std::variant when C++17 is the minimum supported standard.
   struct RooAbsArgPtrOrDouble {
@@ -386,8 +393,8 @@ protected:
   inline TNamed* structureTag() { if (_structureTag==nullptr) makeStructureTag() ; return _structureTag ; }
   inline TNamed* typedStructureTag() { if (_typedStructureTag==nullptr) makeTypedStructureTag() ; return _typedStructureTag ; }
 
-  mutable TNamed* _structureTag{nullptr};      ///<! Structure tag
-  mutable TNamed* _typedStructureTag{nullptr}; ///<! Typed structure tag
+  TNamed *_structureTag{nullptr};      ///<! Structure tag
+  TNamed *_typedStructureTag{nullptr}; ///<! Typed structure tag
 
   inline void clearStructureTags() { _structureTag = nullptr ; _typedStructureTag = nullptr ; }
 
@@ -398,7 +405,7 @@ protected:
   virtual bool canBeAdded(const RooAbsArg& arg, bool silent) const = 0;
 
   template<class T>
-  static void assert_is_no_temporary(T &&) {
+  static void assert_is_no_temporary() {
     static_assert(!std::is_rvalue_reference<T&&>::value,
       "A reference to a temporary RooAbsArg will be passed to a RooAbsCollection constructor! "
       "This is not allowed, because the collection will not own the arguments. "
@@ -418,7 +425,7 @@ private:
 
   static void throwAddTypedException(TClass *klass, RooAbsArg *arg);
 
-  const RooFit::UniqueId<RooAbsCollection> _uniqueId; //!
+  const RooFit::UniqueId<RooAbsCollection> _uniqueId; ///<!
 
   ClassDefOverride(RooAbsCollection,3) // Collection of RooAbsArg objects
 };

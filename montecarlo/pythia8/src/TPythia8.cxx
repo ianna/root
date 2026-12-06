@@ -12,7 +12,7 @@
 /** \class TPythia8
     \ingroup pythia8
 
-TPythia8 is an interface class to C++ version of Pythia 8.1           
+TPythia8 is an interface class to C++ version of Pythia 8.1
 event generators, written by T.Sjostrand.
 
 The user is assumed to be familiar with the Pythia package.
@@ -23,7 +23,18 @@ compiled C++ script.
 To call Pythia functions not available in this interface a dictionary must
 be generated.
 
-See $ROOTSYS/tutorials/pythia/pythia8.C for an example of use from CINT.
+TPythia8.h only forward-declares Pythia8::Pythia. Code that uses the
+object returned by TPythia8::Pythia8() must include the Pythia8 header
+itself, as well as link against Pythia8 in its CMakeLists.txt:
+~~~{.cpp}
+#include "TPythia8.h"
+#include "Pythia8/Pythia.h"
+
+TPythia8 pythia8;
+pythia8.Pythia8()->readString("SoftQCD:elastic = on");
+~~~
+
+See evegen_000_pythia8.C for an example of use from CLING.
 
 Author: Andreas Morsch   27/10/2007
 
@@ -76,12 +87,13 @@ Author: Andreas Morsch   27/10/2007
 
 #include "TPythia8.h"
 
+#include "Pythia8/Pythia.h"
+
 #include "TClonesArray.h"
 #include "TParticle.h"
 #include "TDatabasePDG.h"
 #include "TLorentzVector.h"
 
-ClassImp(TPythia8);
 
 TPythia8*  TPythia8::fgInstance = 0;
 

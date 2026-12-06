@@ -102,6 +102,7 @@ in a list view. Used to have resizable column headers.
 #include "TGSplitter.h"
 #include "TGDNDManager.h"
 #include "TImage.h"
+#include "TASUtils.h"
 #include "TObjectSpy.h"
 #include "TVirtualX.h"
 
@@ -133,6 +134,7 @@ TGLayoutHints *TGCompositeFrame::fgDefaultHints = nullptr;
 
 static const char *gSaveMacroTypes[] = {
    "ROOT macros", "*.C",
+   "BMP",         "*.bmp",
    "GIF",         "*.gif",
    "PNG",         "*.png",
    "JPEG",        "*.jpg",
@@ -144,14 +146,6 @@ static const char *gSaveMacroTypes[] = {
 
 TList *gListOfHiddenFrames = new TList();
 
-ClassImp(TGFrame);
-ClassImp(TGCompositeFrame);
-ClassImp(TGVerticalFrame);
-ClassImp(TGHorizontalFrame);
-ClassImp(TGMainFrame);
-ClassImp(TGTransientFrame);
-ClassImp(TGGroupFrame);
-ClassImp(TGHeaderFrame);
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -493,8 +487,8 @@ Bool_t TGFrame::HandleEvent(Event_t *event)
 
             if ((event->fTime - fgLastClick < 350) &&
                 (event->fCode == fgLastButton) &&
-                (TMath::Abs(event->fXRoot - fgDbx) < 6) &&
-                (TMath::Abs(event->fYRoot - fgDby) < 6) &&
+                (std::abs(event->fXRoot - fgDbx) < 6) &&
+                (std::abs(event->fYRoot - fgDby) < 6) &&
                 (event->fWindow == fgDbw))
                dbl_clk = kTRUE;
 
@@ -1376,11 +1370,11 @@ Bool_t TGCompositeFrame::HandleDragEnter(TGFrame *)
       }
 
       Float_t r, g, b;
-      TColor::Pixel2RGB(fBackground, r, g, b);
+      TVirtualX::Pixel2RGB(fBackground, r, g, b);
       r *= 1.12;
       g *= 1.13;
       b *= 1.12;
-      Pixel_t back = TColor::RGB2Pixel(r, g, b);
+      Pixel_t back = TVirtualX::RGB2Pixel(r, g, b);
       gVirtualX->SetWindowBackground(fId, back);
       DoRedraw();
       return kTRUE;
@@ -1563,8 +1557,6 @@ Bool_t TGMainFrame::SaveFrameAsCodeOrImage()
 
 Bool_t TGMainFrame::SaveFrameAsCodeOrImage(const TString &fileName)
 {
-   static TString dir(".");
-
    const TString fname = gSystem->UnixPathName(fileName);
    if (fname.EndsWith(".C")) {
       TGMainFrame *main = (TGMainFrame*)GetMainFrame();
@@ -1581,16 +1573,17 @@ Bool_t TGMainFrame::SaveFrameAsCodeOrImage(const TString &fileName)
          gtype = TImage::kTiff;
       } else if (fname.EndsWith(".xpm")) {
          gtype = TImage::kXpm;
+      } else if (fname.EndsWith(".bmp")) {
+         gtype = TImage::kBmp;
       }
       if (gtype != TImage::kUnknown) {
          Int_t saver = gErrorIgnoreLevel;
          gErrorIgnoreLevel = kFatal;
-         TImage *img = TImage::Create();
          RaiseWindow();
-         img->FromWindow(GetId());
-         img->WriteImage(fname, gtype);
+         auto img = TASUtils::FromWindow(GetId());
+         if (img)
+            img->WriteImage(fname, gtype);
          gErrorIgnoreLevel = saver;
-         delete img;
       } else {
          Error("SaveFrameAsCodeOrImage", "File cannot be saved with this extension");
          return kFALSE;
@@ -1841,7 +1834,7 @@ void TGMainFrame::SetIconPixmap(char **xpm_array)
    TImage *img = TImage::Create();
    if (!img) return;
    img->SetImageBuffer(xpm_array, TImage::kXpm);
-   Pixmap_t pic = img->GetPixmap();
+   Pixmap_t pic = TASUtils::GetPixmap(img);
    if (pic) {
       gVirtualX->SetIconPixmap(fId, pic);
    } else {
@@ -2488,7 +2481,7 @@ void TGFrame::SaveUserColor(std::ostream &out, Option_t *option)
    else
       ucolor = GetBackground();
    if ((ucolor != fgUserColor) || (ucolor == GetWhitePixel())) {
-      const char *ucolorname = TColor::PixelAsHexString(ucolor);
+      auto ucolorname = TVirtualX::PixelAsHexString(ucolor);
       out << "   gClient->GetColorByName(\"" << ucolorname << "\", ucolor);\n";
       fgUserColor = ucolor;
    }
@@ -2900,7 +2893,11 @@ void TGMainFrame::SaveSource(const char *filename, Option_t *option)
       if (strstr(inc->GetString(), "TRootEmbeddedCanvas"))
          out << "#include \"TCanvas.h\"\n";
    }
-   out << "\n#include \"Riostream.h\"\n\n";
+   // Workaround for https://github.com/llvm/llvm-project/issues/138683
+   // Include <chrono> before <fstream> to ensure _FilesystemClock is defined
+   // Can be removed once the upstream issue is fixed.
+   out << "\n#ifdef __APPLE__\n#include <chrono>\n#endif\n\n";
+   out << "\n#include <fstream>\n#include <iostream>\n#include <iomanip>\n\n";
    // deletes created ListOfIncludes
    gROOT->GetListOfSpecials()->Remove(ilist);
    ilist->Delete();
@@ -3349,7 +3346,11 @@ void TGTransientFrame::SaveSource(const char *filename, Option_t *option)
       if (strstr(inc->GetString(), "TRootEmbeddedCanvas"))
          out << "#include \"TCanvas.h\"\n";
    }
-   out << "\n#include \"Riostream.h\"\n\n";
+   // Workaround for https://github.com/llvm/llvm-project/issues/138683
+   // Include <chrono> before <fstream> to ensure _FilesystemClock is defined
+   // Can be removed once the upstream issue is fixed.
+   out << "\n#ifdef __APPLE__\n#include <chrono>\n#endif\n\n";
+   out << "\n#include <fstream>\n#include <iostream>\n#include <iomanip>\n\n";
    // deletes created ListOfIncludes
    gROOT->GetListOfSpecials()->Remove(ilist);
    ilist->Delete();

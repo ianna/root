@@ -16,7 +16,7 @@
 
 #include "TRefArray.h"
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace::ROOT::Experimental;
 
@@ -171,11 +171,12 @@ void REveDigitSet::SetMainColor(Color_t color)
    if (fSingleColor)
    {
       REveElement::SetMainColor(color);
+      StampObjProps();
    }
    else if (fFrame)
    {
       fFrame->SetFrameColor(color);
-      fFrame->StampBackPtrElements(kCBColorSelection);
+      fFrame->StampBackPtrElements(kCBCoreJson);
    }
 }
 
@@ -547,9 +548,9 @@ void REveDigitSet::NewShapePicked(int shapeIdx, Int_t selectionId, bool multi)
 
 ////////////////////////////////////////////////////////////////////////////////
 // called from REveSelection to stream specific selection data
-void REveDigitSet::FillExtraSelectionData(nlohmann::json &j, const std::set<int> &secondary_idcs) const
+void REveDigitSet::FillExtraSelectionData(REveJson &j, const std::set<int> &secondary_idcs) const
 {
-   j["shape_idcs"] = nlohmann::json::array();
+   j["shape_idcs"] = REveJson::array();
    for (auto &i : secondary_idcs) {
       int shapeIdx =  GetShapeIdxFromAtomIdx(i);
       if (shapeIdx >= 0)
@@ -560,7 +561,7 @@ void REveDigitSet::FillExtraSelectionData(nlohmann::json &j, const std::set<int>
 ////////////////////////////////////////////////////////////////////////////////
 /// Fill core part of JSON representation.
 
-Int_t REveDigitSet::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveDigitSet::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
 

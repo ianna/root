@@ -13,6 +13,7 @@
 #ifndef ROOT_Math_StdEngine
 #define ROOT_Math_StdEngine
 
+#include <cstdint>
 #include <random>
 
 namespace ROOT {
@@ -108,7 +109,7 @@ namespace ROOT {
 
       private:
          Generator fGen;
-         double fCONS;   //! cached value of maximum integer value generated
+         double fCONS;   ///<! cached value of maximum integer value generated
       };
 
 

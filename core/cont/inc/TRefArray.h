@@ -72,13 +72,19 @@ public:
    TIterator       *MakeIterator(Bool_t dir = kIterForward) const override;
 
    void             Add(TObject *obj) override { AddLast(obj); }
+   void             Add(TObject *obj, Option_t *opt) override { AddLast(obj, opt); }
    void             AddFirst(TObject *obj) override;
+   void             AddFirst(TObject *obj, Option_t *) override { AddFirst(obj); }
    void             AddLast(TObject *obj) override;
+   void             AddLast(TObject *obj, Option_t *) override { AddLast(obj); }
    void             AddAt(TObject *obj, Int_t idx) override;
+   void             AddAt(TObject *obj, Int_t idx, Option_t *) override { AddAt(obj, idx); }
    virtual void     AddAtAndExpand(TObject *obj, Int_t idx);
    virtual Int_t    AddAtFree(TObject *obj);
    void             AddAfter(const TObject *after, TObject *obj) override;
+   void             AddAfter(const TObject *after, TObject *obj, Option_t *) override { AddAfter(after, obj); }
    void             AddBefore(const TObject *before, TObject *obj) override;
+   void             AddBefore(const TObject *before, TObject *obj, Option_t *) override { AddBefore(before, obj); }
    TObject         *RemoveAt(Int_t idx) override;
    TObject         *Remove(TObject *obj) override;
 
@@ -167,8 +173,12 @@ inline TObject *TRefArray::operator[](Int_t at) const
    if (j >= 0 && j < fSize) {
       if (!fPID) return nullptr;
       if (!TProcessID::IsValid(fPID)) return nullptr;
-      TObject *obj = fPID->GetObjectWithID(fUIDs[j]);
-      if (!obj) obj = GetFromTable(j);
+      // Query the TRefTable first so that a TBranchRef (if any) can load the
+      // entry of the referenced branch; a stale object from a previously read
+      // entry may still be registered under this UID (ROOT-3594).
+      TObject *obj = GetFromTable(j);
+      if (!obj)
+         obj = fPID->GetObjectWithID(fUIDs[j]);
       return obj;
    }
    BoundsOk("At", at);
@@ -182,8 +192,10 @@ inline TObject *TRefArray::At(Int_t at) const
    if (j >= 0 && j < fSize) {
       if (!fPID) return nullptr;
       if (!TProcessID::IsValid(fPID)) return nullptr;
-      TObject *obj = fPID->GetObjectWithID(fUIDs[j]);
-      if (!obj) obj = GetFromTable(j);
+      // See the comment in operator[] above (ROOT-3594).
+      TObject *obj = GetFromTable(j);
+      if (!obj)
+         obj = fPID->GetObjectWithID(fUIDs[j]);
       return obj;
    }
    BoundsOk("At", at);

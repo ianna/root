@@ -29,16 +29,18 @@
 #include "TGraphPolar.h"
 #include "TGraphQQ.h"
 #include "TScatter.h"
+#include "TScatter2D.h"
+#include "TGraph2D.h"
 #include "TPaletteAxis.h"
 #include "TLatex.h"
 #include "TArrow.h"
 #include "TFrame.h"
 #include "TMarker.h"
 #include "TVirtualPadEditor.h"
-#include "TVirtualX.h"
 #include "TRegexp.h"
 #include "strlcpy.h"
-#include "snprintf.h"
+
+#include <cstdio>
 #include <memory>
 
 Int_t TGraphPainter::fgMaxPointsPerLine = 50;
@@ -47,7 +49,6 @@ static Int_t    gHighlightPoint  = -1;         // highlight point of graph
 static TGraph  *gHighlightGraph  = nullptr;    // pointer to graph with highlight point
 static std::unique_ptr<TMarker> gHighlightMarker;    // highlight marker
 
-ClassImp(TGraphPainter);
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -656,7 +657,7 @@ NOTE all parameters of user function are taken from
   - `x` is highlighted x-th (i-th) point for graph
   - `y` not in use (only for 2D histogram)
 
-For more complex demo please see for example `$ROOTSYS/tutorials/math/hlquantiles.C` file.
+For more complex demo please see, for example, hlquantiles.C.
 
 */
 
@@ -806,234 +807,179 @@ void TGraphPainter::DrawPanelHelper(TGraph *theGraph)
 }
 
 
+class TGraphInteractive : public TVirtualPad::TInteractive {
+   public:
+      Int_t ipoint = -1; // selected point
+      std::vector<Int_t> dx, dy;
+      std::vector<Double_t> drawX, drawY;
+      Bool_t badcase = kFALSE;
+      Bool_t isCutG = kFALSE;
+
+      TGraphInteractive(Int_t sz = 0, Bool_t opaque = kTRUE, Bool_t cutg = kFALSE)
+      {
+         dx.resize(sz);
+         dy.resize(sz);
+         if (!opaque) {
+            drawX.resize(sz, 0.);
+            drawY.resize(sz, 0.);
+         }
+         isCutG = cutg;
+      }
+
+      Int_t FindPoint(TVirtualPad &parent, TGraph *gr, Int_t px, Int_t py, Bool_t set_d = kFALSE)
+      {
+         Int_t theNpoints = gr->GetN();
+         Double_t *theX  = gr->GetX();
+         Double_t *theY  = gr->GetY();
+
+         const Int_t kMaxDiff =  10;//3;
+
+         Int_t best_diff2 = kMaxDiff * kMaxDiff, best_pnt = -1;
+         for (Int_t i = 0; i < theNpoints; i++) {
+            Int_t pxp = parent.XtoAbsPixel(parent.XtoPad(theX[i]));
+            Int_t pyp = parent.YtoAbsPixel(parent.YtoPad(theY[i]));
+            if (pxp < -kMaxPixel || pxp >= kMaxPixel || pyp < -kMaxPixel || pyp >= kMaxPixel) {
+               if (set_d)
+                  badcase = kTRUE;
+               continue;
+            }
+            Int_t d2 = (pxp - px) * (pxp - px) + (pyp - py) * (pyp - py);
+            if (d2 < best_diff2) {
+               best_pnt = i;
+               best_diff2 = d2;
+            }
+            if (set_d) {
+               dx[i] = pxp - px;
+               dy[i] = pyp - py;
+            }
+         }
+
+         if (set_d)
+            ipoint = best_pnt;
+
+         return best_pnt;
+      }
+
+      void RecalculatePoints(TVirtualPad &parent, Int_t px, Int_t py, Double_t *resX, Double_t *resY)
+      {
+         if (badcase)
+            return;
+         if (ipoint >= 0) {
+            resX[ipoint] = parent.PadtoX(parent.AbsPixeltoX(px + dx[ipoint]));
+            resY[ipoint] = parent.PadtoY(parent.AbsPixeltoY(py + dy[ipoint]));
+            if (isCutG) {
+               if (ipoint == 0){
+                  resX[dx.size() - 1] = resX[ipoint];
+                  resY[dx.size() - 1] = resY[ipoint];
+               }
+               if (ipoint == (int) dx.size() - 1) {
+                  resX[0] = resX[ipoint];
+                  resY[0] = resY[ipoint];
+               }
+            }
+         } else {
+            for (std::size_t i = 0; i < dx.size(); ++i) {
+               resX[i] = parent.PadtoX(parent.AbsPixeltoX(px + dx[i]));
+               resY[i] = parent.PadtoY(parent.AbsPixeltoY(py + dy[i]));
+            }
+         }
+      }
+
+      void PaintInteractive(TVirtualPad &parent, Int_t px, Int_t py)
+      {
+         RecalculatePoints(parent, px, py, drawX.data(), drawY.data());
+         if (ipoint >= 0) {
+            parent.PaintPolyMarker(1, &drawX[ipoint], &drawY[ipoint], "igraphmark");
+         } else {
+            TAttLine{kBlack, 1, 1}.ModifyOn(parent);
+            parent.PaintPolyLine(drawX.size(), drawX.data(), drawY.data(), "igraphline");
+            parent.PaintPolyMarker(drawX.size(), drawX.data(), drawY.data(), "igraphmark");
+         }
+      }
+
+      void AdjustRange(TVirtualPad &parent)
+      {
+         Double_t xmin = parent.GetUxmin();
+         Double_t xmax = parent.GetUxmax();
+         Double_t ymin = parent.GetUymin();
+         Double_t ymax = parent.GetUymax();
+         Double_t padxrange  = xmax-xmin;
+         Double_t padyrange  = ymax-ymin;
+         Double_t dxr  = padxrange / (1 - parent.GetLeftMargin() - parent.GetRightMargin());
+         Double_t dyr  = padyrange / (1 - parent.GetBottomMargin() - parent.GetTopMargin());
+
+         // Range() could change the size of the pad pixmap and therefore should
+         // be called before the other paint routines
+         parent.Range(xmin - dxr * parent.GetLeftMargin(),
+                      ymin - dyr * parent.GetBottomMargin(),
+                      xmax + dxr * parent.GetRightMargin(),
+                      ymax + dyr * parent.GetTopMargin());
+         parent.RangeAxis(xmin, ymin, xmax, ymax);
+      }
+};
+
 ////////////////////////////////////////////////////////////////////////////////
 /// Execute action corresponding to one event.
 ///
 /// This member function is called when a graph is clicked with the locator.
 ///
 /// If the left mouse button is clicked on one of the line end points, this point
-/// follows the cursor until button is released.
-///
-/// If the middle mouse button clicked, the line is moved parallel to itself
-/// until the button is released.
+/// follows the cursor until button is released. Is mouse click on the graph
+/// between points complete graph will be moved until button is released.
 
 void TGraphPainter::ExecuteEventHelper(TGraph *theGraph, Int_t event, Int_t px, Int_t py)
 {
+   if (!gPad || !theGraph) return;
 
-   if (!gPad) return;
-
-   Int_t i, d;
-   Double_t xmin, xmax, ymin, ymax, dx, dy, dxr, dyr;
-   const Int_t kMaxDiff =  10;//3;
-   static Bool_t middle, badcase;
-   static Int_t ipoint, pxp, pyp;
-   static Int_t px1,px2,py1,py2;
-   static Int_t pxold, pyold, px1old, py1old, px2old, py2old;
-   static Int_t dpx, dpy;
-   static std::vector<Int_t> x, y;
-   Bool_t opaque  = gPad->OpaqueMoving();
+   auto &parent = *gPad;
 
    if (!theGraph->IsEditable() || theGraph->InheritsFrom(TGraphPolar::Class())) {
-      gPad->SetCursor(kHand);
+      parent.SetCursor(kHand);
       return;
    }
-   if (!gPad->IsEditable()) return;
+   if (!parent.IsEditable())
+      return;
+
+   Bool_t opaque  = parent.OpaqueMoving();
    Int_t theNpoints = theGraph->GetN();
    Double_t *theX  = theGraph->GetX();
    Double_t *theY  = theGraph->GetY();
 
+   auto inter = parent.GetInteractive<TGraphInteractive>(theGraph);
+
    switch (event) {
 
-   case kButton1Down:
-      badcase = kFALSE;
-      gVirtualX->SetLineColor(-1);
-      theGraph->TAttLine::Modify();  //Change line attributes only if necessary
-      px1 = gPad->XtoAbsPixel(gPad->GetX1());
-      py1 = gPad->YtoAbsPixel(gPad->GetY1());
-      px2 = gPad->XtoAbsPixel(gPad->GetX2());
-      py2 = gPad->YtoAbsPixel(gPad->GetY2());
-      ipoint = -1;
+   case kButton1Down: {
+      inter = parent.MakeInteractive<TGraphInteractive>(theGraph, theNpoints, opaque, theGraph->InheritsFrom("TCutG"));
 
-
-      if (!x.empty() || !y.empty()) break;
-      x.resize(theNpoints+1);
-      y.resize(theNpoints+1);
-      for (i=0;i<theNpoints;i++) {
-         pxp = gPad->XtoAbsPixel(gPad->XtoPad(theX[i]));
-         pyp = gPad->YtoAbsPixel(gPad->YtoPad(theY[i]));
-         if (pxp < -kMaxPixel || pxp >= kMaxPixel ||
-             pyp < -kMaxPixel || pyp >= kMaxPixel) {
-            badcase = kTRUE;
-            continue;
-         }
-         if (!opaque) {
-            gVirtualX->DrawLine(pxp-4, pyp-4, pxp+4,  pyp-4);
-            gVirtualX->DrawLine(pxp+4, pyp-4, pxp+4,  pyp+4);
-            gVirtualX->DrawLine(pxp+4, pyp+4, pxp-4,  pyp+4);
-            gVirtualX->DrawLine(pxp-4, pyp+4, pxp-4,  pyp-4);
-         }
-         x[i] = pxp;
-         y[i] = pyp;
-         d   = TMath::Abs(pxp-px) + TMath::Abs(pyp-py);
-         if (d < kMaxDiff) ipoint =i;
+      inter->FindPoint(parent, theGraph, px, py, kTRUE);
+      if (!opaque) {
+         inter->PaintInteractive(parent, px, py);
+         parent.UpdateAsync();
       }
-      dpx = 0;
-      dpy = 0;
-      pxold = px;
-      pyold = py;
-      if (ipoint < 0) return;
-      if (ipoint == 0) {
-         px1old = 0;
-         py1old = 0;
-         px2old = gPad->XtoAbsPixel(theX[1]);
-         py2old = gPad->YtoAbsPixel(theY[1]);
-      } else if (ipoint == theNpoints-1) {
-         px1old = gPad->XtoAbsPixel(gPad->XtoPad(theX[theNpoints-2]));
-         py1old = gPad->YtoAbsPixel(gPad->YtoPad(theY[theNpoints-2]));
-         px2old = 0;
-         py2old = 0;
-      } else {
-         px1old = gPad->XtoAbsPixel(gPad->XtoPad(theX[ipoint-1]));
-         py1old = gPad->YtoAbsPixel(gPad->YtoPad(theY[ipoint-1]));
-         px2old = gPad->XtoAbsPixel(gPad->XtoPad(theX[ipoint+1]));
-         py2old = gPad->YtoAbsPixel(gPad->YtoPad(theY[ipoint+1]));
-      }
-      pxold = gPad->XtoAbsPixel(gPad->XtoPad(theX[ipoint]));
-      pyold = gPad->YtoAbsPixel(gPad->YtoPad(theY[ipoint]));
-
       break;
+   }
 
-
-   case kMouseMotion:
-
-      middle = kTRUE;
-      for (i=0;i<theNpoints;i++) {
-         pxp = gPad->XtoAbsPixel(gPad->XtoPad(theX[i]));
-         pyp = gPad->YtoAbsPixel(gPad->YtoPad(theY[i]));
-         d   = TMath::Abs(pxp-px) + TMath::Abs(pyp-py);
-         if (d < kMaxDiff) middle = kFALSE;
-      }
-
-
-   // check if point is close to an axis
-      if (middle) gPad->SetCursor(kMove);
-      else gPad->SetCursor(kHand);
+   case kMouseMotion: {
+      TGraphInteractive dummy(0);
+      if (dummy.FindPoint(parent, theGraph, px, py) >= 0)
+         parent.SetCursor(kHand);
+      else
+         parent.SetCursor(kMove);
       break;
+   }
 
    case kButton1Motion:
+      if (!inter)
+         break;
       if (!opaque) {
-         if (middle) {
-            for(i=0;i<theNpoints-1;i++) {
-               gVirtualX->DrawLine(x[i]+dpx, y[i]+dpy, x[i+1]+dpx, y[i+1]+dpy);
-               pxp = x[i]+dpx;
-               pyp = y[i]+dpy;
-               if (pxp < -kMaxPixel || pxp >= kMaxPixel ||
-                   pyp < -kMaxPixel || pyp >= kMaxPixel) continue;
-               gVirtualX->DrawLine(pxp-4, pyp-4, pxp+4,  pyp-4);
-               gVirtualX->DrawLine(pxp+4, pyp-4, pxp+4,  pyp+4);
-               gVirtualX->DrawLine(pxp+4, pyp+4, pxp-4,  pyp+4);
-               gVirtualX->DrawLine(pxp-4, pyp+4, pxp-4,  pyp-4);
-            }
-            pxp = x[theNpoints-1]+dpx;
-            pyp = y[theNpoints-1]+dpy;
-            gVirtualX->DrawLine(pxp-4, pyp-4, pxp+4,  pyp-4);
-            gVirtualX->DrawLine(pxp+4, pyp-4, pxp+4,  pyp+4);
-            gVirtualX->DrawLine(pxp+4, pyp+4, pxp-4,  pyp+4);
-            gVirtualX->DrawLine(pxp-4, pyp+4, pxp-4,  pyp-4);
-            dpx += px - pxold;
-            dpy += py - pyold;
-            pxold = px;
-            pyold = py;
-            for(i=0;i<theNpoints-1;i++) {
-               gVirtualX->DrawLine(x[i]+dpx, y[i]+dpy, x[i+1]+dpx, y[i+1]+dpy);
-               pxp = x[i]+dpx;
-               pyp = y[i]+dpy;
-               if (pxp < -kMaxPixel || pxp >= kMaxPixel ||
-                   pyp < -kMaxPixel || pyp >= kMaxPixel) continue;
-               gVirtualX->DrawLine(pxp-4, pyp-4, pxp+4,  pyp-4);
-               gVirtualX->DrawLine(pxp+4, pyp-4, pxp+4,  pyp+4);
-               gVirtualX->DrawLine(pxp+4, pyp+4, pxp-4,  pyp+4);
-               gVirtualX->DrawLine(pxp-4, pyp+4, pxp-4,  pyp-4);
-            }
-            pxp = x[theNpoints-1]+dpx;
-            pyp = y[theNpoints-1]+dpy;
-            gVirtualX->DrawLine(pxp-4, pyp-4, pxp+4,  pyp-4);
-            gVirtualX->DrawLine(pxp+4, pyp-4, pxp+4,  pyp+4);
-            gVirtualX->DrawLine(pxp+4, pyp+4, pxp-4,  pyp+4);
-            gVirtualX->DrawLine(pxp-4, pyp+4, pxp-4,  pyp-4);
-         } else {
-            if (px1old) gVirtualX->DrawLine(px1old, py1old, pxold,  pyold);
-            if (px2old) gVirtualX->DrawLine(pxold,  pyold,  px2old, py2old);
-            gVirtualX->DrawLine(pxold-4, pyold-4, pxold+4,  pyold-4);
-            gVirtualX->DrawLine(pxold+4, pyold-4, pxold+4,  pyold+4);
-            gVirtualX->DrawLine(pxold+4, pyold+4, pxold-4,  pyold+4);
-            gVirtualX->DrawLine(pxold-4, pyold+4, pxold-4,  pyold-4);
-            pxold = px;
-            pxold = TMath::Max(pxold, px1);
-            pxold = TMath::Min(pxold, px2);
-            pyold = py;
-            pyold = TMath::Max(pyold, py2);
-            pyold = TMath::Min(pyold, py1);
-            if (px1old) gVirtualX->DrawLine(px1old, py1old, pxold,  pyold);
-            if (px2old) gVirtualX->DrawLine(pxold,  pyold,  px2old, py2old);
-            gVirtualX->DrawLine(pxold-4, pyold-4, pxold+4,  pyold-4);
-            gVirtualX->DrawLine(pxold+4, pyold-4, pxold+4,  pyold+4);
-            gVirtualX->DrawLine(pxold+4, pyold+4, pxold-4,  pyold+4);
-            gVirtualX->DrawLine(pxold-4, pyold+4, pxold-4,  pyold-4);
-         }
+         inter->PaintInteractive(parent, px, py);
+         parent.UpdateAsync();
       } else {
-         xmin = gPad->GetUxmin();
-         xmax = gPad->GetUxmax();
-         ymin = gPad->GetUymin();
-         ymax = gPad->GetUymax();
-         dx   = xmax-xmin;
-         dy   = ymax-ymin;
-         dxr  = dx/(1 - gPad->GetLeftMargin() - gPad->GetRightMargin());
-         dyr  = dy/(1 - gPad->GetBottomMargin() - gPad->GetTopMargin());
-
-         if (theGraph->GetHistogram()) {
-            // Range() could change the size of the pad pixmap and therefore should
-            // be called before the other paint routines
-            gPad->Range(xmin - dxr*gPad->GetLeftMargin(),
-                         ymin - dyr*gPad->GetBottomMargin(),
-                         xmax + dxr*gPad->GetRightMargin(),
-                         ymax + dyr*gPad->GetTopMargin());
-            gPad->RangeAxis(xmin, ymin, xmax, ymax);
-         }
-         if (middle) {
-            dpx += px - pxold;
-            dpy += py - pyold;
-            pxold = px;
-            pyold = py;
-            for(i=0;i<theNpoints;i++) {
-               if (badcase) continue;  //do not update if big zoom and points moved
-               if (!x.empty()) theX[i] = gPad->PadtoX(gPad->AbsPixeltoX(x[i]+dpx));
-               if (!y.empty()) theY[i] = gPad->PadtoY(gPad->AbsPixeltoY(y[i]+dpy));
-            }
-         } else {
-            pxold = px;
-            pxold = TMath::Max(pxold, px1);
-            pxold = TMath::Min(pxold, px2);
-            pyold = py;
-            pyold = TMath::Max(pyold, py2);
-            pyold = TMath::Min(pyold, py1);
-            theX[ipoint] = gPad->PadtoX(gPad->AbsPixeltoX(pxold));
-            theY[ipoint] = gPad->PadtoY(gPad->AbsPixeltoY(pyold));
-            if (theGraph->InheritsFrom("TCutG")) {
-               //make sure first and last point are the same
-               if (ipoint == 0) {
-                  theX[theNpoints-1] = theX[0];
-                  theY[theNpoints-1] = theY[0];
-               }
-               if (ipoint == theNpoints-1) {
-                  theX[0] = theX[theNpoints-1];
-                  theY[0] = theY[theNpoints-1];
-               }
-            }
-         }
-         badcase = kFALSE;
-         gPad->Modified(kTRUE);
-         //gPad->Update();
+         if (theGraph->GetHistogram())
+            inter->AdjustRange(parent);
+         inter->RecalculatePoints(parent, px, py, theX, theY);
+         parent.Modified();
       }
       break;
 
@@ -1041,56 +987,17 @@ void TGraphPainter::ExecuteEventHelper(TGraph *theGraph, Int_t event, Int_t px, 
 
       if (gROOT->IsEscaped()) {
          gROOT->SetEscape(kFALSE);
-         x.clear();
-         y.clear();
          break;
       }
 
-   // Compute x,y range
-      xmin = gPad->GetUxmin();
-      xmax = gPad->GetUxmax();
-      ymin = gPad->GetUymin();
-      ymax = gPad->GetUymax();
-      dx   = xmax-xmin;
-      dy   = ymax-ymin;
-      dxr  = dx/(1 - gPad->GetLeftMargin() - gPad->GetRightMargin());
-      dyr  = dy/(1 - gPad->GetBottomMargin() - gPad->GetTopMargin());
+      if (inter) {
+         if (theGraph->GetHistogram())
+            inter->AdjustRange(parent);
+         inter->RecalculatePoints(parent, px, py, theX, theY);
+         parent.Modified();
+      }
 
-      if (theGraph->GetHistogram()) {
-         // Range() could change the size of the pad pixmap and therefore should
-         // be called before the other paint routines
-         gPad->Range(xmin - dxr*gPad->GetLeftMargin(),
-                      ymin - dyr*gPad->GetBottomMargin(),
-                      xmax + dxr*gPad->GetRightMargin(),
-                      ymax + dyr*gPad->GetTopMargin());
-         gPad->RangeAxis(xmin, ymin, xmax, ymax);
-      }
-      if (middle) {
-         for(i=0;i<theNpoints;i++) {
-            if (badcase) continue;  //do not update if big zoom and points moved
-            if (!x.empty()) theX[i] = gPad->PadtoX(gPad->AbsPixeltoX(x[i]+dpx));
-            if (!y.empty()) theY[i] = gPad->PadtoY(gPad->AbsPixeltoY(y[i]+dpy));
-         }
-      } else {
-         theX[ipoint] = gPad->PadtoX(gPad->AbsPixeltoX(pxold));
-         theY[ipoint] = gPad->PadtoY(gPad->AbsPixeltoY(pyold));
-         if (theGraph->InheritsFrom("TCutG")) {
-            //make sure first and last point are the same
-            if (ipoint == 0) {
-               theX[theNpoints-1] = theX[0];
-               theY[theNpoints-1] = theY[0];
-            }
-            if (ipoint == theNpoints-1) {
-               theX[0] = theX[theNpoints-1];
-               theY[0] = theY[theNpoints-1];
-            }
-         }
-      }
-      badcase = kFALSE;
-      x.clear();
-      y.clear();
-      gPad->Modified(kTRUE);
-      gVirtualX->SetLineColor(-1);
+      parent.FreeInteractive(theGraph);
    }
 }
 
@@ -1335,21 +1242,24 @@ void TGraphPainter::PaintGraph(TGraph *theGraph, Int_t npoints, const Double_t *
 
    // Draw the Axis.
    Double_t rwxmin,rwxmax, rwymin, rwymax, maximum, minimum, dx, dy;
+
+   TH1F *histogram = nullptr;
    if (optionAxis) {
-      if (theGraph->GetHistogram()) {
+      histogram = theGraph->GetHistogram();
+      if (histogram) {
          rwxmin    = gPad->GetUxmin();
          rwxmax    = gPad->GetUxmax();
          rwymin    = gPad->GetUymin();
          rwymax    = gPad->GetUymax();
-         minimum   = theGraph->GetHistogram()->GetMinimumStored();
-         maximum   = theGraph->GetHistogram()->GetMaximumStored();
+         minimum   = histogram->GetMinimumStored();
+         maximum   = histogram->GetMaximumStored();
          if (minimum == -1111) { //this can happen after unzooming
-            minimum = theGraph->GetHistogram()->GetYaxis()->GetXmin();
-            theGraph->GetHistogram()->SetMinimum(minimum);
+            minimum = histogram->GetYaxis()->GetXmin();
+            histogram->SetMinimum(minimum);
          }
          if (maximum == -1111) {
-            maximum = theGraph->GetHistogram()->GetYaxis()->GetXmax();
-            theGraph->GetHistogram()->SetMaximum(maximum);
+            maximum = histogram->GetYaxis()->GetXmax();
+            histogram->SetMaximum(maximum);
          }
          uxmin     = gPad->PadtoX(rwxmin);
          uxmax     = gPad->PadtoX(rwxmax);
@@ -1366,9 +1276,12 @@ void TGraphPainter::PaintGraph(TGraph *theGraph, Int_t npoints, const Double_t *
          minimum  = rwymin - dy;
          maximum  = rwymax + dy;
       }
-      if (theGraph->GetMinimum() != -1111) rwymin = minimum = theGraph->GetMinimum();
-      if (theGraph->GetMaximum() != -1111) rwymax = maximum = theGraph->GetMaximum();
-      if (uxmin < 0 && rwxmin >= 0) uxmin = 0.9*rwxmin;
+      if (theGraph->GetMinimum() != -1111)
+         rwymin = minimum = theGraph->GetMinimum();
+      if (theGraph->GetMaximum() != -1111)
+         rwymax = maximum = theGraph->GetMaximum();
+      if (uxmin < 0 && rwxmin >= 0)
+         uxmin = 0.9*rwxmin;
       if (uxmax > 0 && rwxmax <= 0) {
          if (gPad->GetLogx()) uxmax = 1.1*rwxmax;
          else                 uxmax = 0;
@@ -1392,31 +1305,32 @@ void TGraphPainter::PaintGraph(TGraph *theGraph, Int_t npoints, const Double_t *
       if (strstr(chopt,"x+")) strncat(chopth, "x+",3);
       if (strstr(chopt,"y+")) strncat(chopth, "y+",3);
       if (optionIAxis) strncat(chopth, "A",2);
-      if (!theGraph->GetHistogram()) {
+      if (!histogram) {
          // the graph is created with at least as many bins as there are
          // points to permit zooming on the full range.
          rwxmin = uxmin;
          rwxmax = uxmax;
          npt = 100;
          if (theNpoints > npt) npt = theNpoints;
-         TH1F *h = new TH1F(TString::Format("%s_h",GetName()),GetTitle(),npt,rwxmin,rwxmax);
-         theGraph->SetHistogram(h);
-         if (!theGraph->GetHistogram()) return;
-         theGraph->GetHistogram()->SetMinimum(rwymin);
-         theGraph->GetHistogram()->SetMaximum(rwymax);
-         theGraph->GetHistogram()->GetYaxis()->SetLimits(rwymin,rwymax);
-         theGraph->GetHistogram()->SetBit(TH1::kNoStats);
-         theGraph->GetHistogram()->SetDirectory(nullptr);
-         theGraph->GetHistogram()->Sumw2(kFALSE);
-         theGraph->GetHistogram()->Paint(chopth); // Draw histogram axis, title and grid
+         histogram = new TH1F(TString::Format("%s_h",GetName()),GetTitle(),npt,rwxmin,rwxmax);
+         theGraph->SetHistogram(histogram);
+         histogram = theGraph->GetHistogram();
+         if (!histogram) return;
+         histogram->SetMinimum(rwymin);
+         histogram->SetMaximum(rwymax);
+         histogram->GetYaxis()->SetLimits(rwymin,rwymax);
+         histogram->SetBit(TH1::kNoStats);
+         histogram->SetDirectory(nullptr);
+         histogram->Sumw2(kFALSE);
+         histogram->Paint(chopth); // Draw histogram axis, title and grid
       } else {
          if (gPad->GetLogy()) {
-            theGraph->GetHistogram()->SetMinimum(rwymin);
-            theGraph->GetHistogram()->SetMaximum(rwymax);
-            theGraph->GetHistogram()->GetYaxis()->SetLimits(rwymin,rwymax);
+            histogram->SetMinimum(rwymin);
+            histogram->SetMaximum(rwymax);
+            histogram->GetYaxis()->SetLimits(rwymin,rwymax);
          }
-         theGraph->GetHistogram()->Sumw2(kFALSE);
-         theGraph->GetHistogram()->Paint(chopth); // Draw histogram axis, title and grid
+         histogram->Sumw2(kFALSE);
+         histogram->Paint(chopth); // Draw histogram axis, title and grid
       }
    }
 
@@ -1429,9 +1343,10 @@ void TGraphPainter::PaintGraph(TGraph *theGraph, Int_t npoints, const Double_t *
    rwymax   = gPad->GetUymax();
    uxmin    = gPad->PadtoX(rwxmin);
    uxmax    = gPad->PadtoX(rwxmax);
-   if (theGraph->GetHistogram() && !theGraph->InheritsFrom("TGraphPolar")) {
-      maximum = theGraph->GetHistogram()->GetMaximum();
-      minimum = theGraph->GetHistogram()->GetMinimum();
+
+   if (histogram && !theGraph->InheritsFrom("TGraphPolar")) {
+      maximum = histogram->GetMaximum();
+      minimum = histogram->GetMinimum();
    } else {
       maximum = gPad->PadtoY(rwymax);
       minimum = gPad->PadtoY(rwymin);
@@ -2290,7 +2205,7 @@ void TGraphPainter::PaintGrapHist(TGraph *theGraph, Int_t npoints, const Double_
             gxwork[1] = xhigh;
             gywork[1] = yhigh;
             ComputeLogs(2, optionZ);
-            if (xlow < rwxmax && xhigh > rwxmin)
+            if (xlow < uxmax && xhigh > uxmin)
                gPad->PaintBox(gxworkl[0],gyworkl[0],gxworkl[1],gyworkl[1]);
             if (!optionBins) {
                xlow  = xlow+delta;
@@ -3606,18 +3521,16 @@ void TGraphPainter::PaintGraphErrors(TGraph *theGraph, Option_t *option)
       x  = gPad->XtoPad(theX[i]);
       y  = gPad->YtoPad(theY[i]);
 
-      if (!option0) {
-         if (option3) {
-            if (x < gPad->GetUxmin()) x = gPad->GetUxmin();
-            if (x > gPad->GetUxmax()) x = gPad->GetUxmax();
-            if (y < gPad->GetUymin()) y = gPad->GetUymin();
-            if (y > gPad->GetUymax()) y = gPad->GetUymax();
-         } else {
-            if (x < gPad->GetUxmin()) continue;
-            if (x > gPad->GetUxmax()) continue;
-            if (y < gPad->GetUymin()) continue;
-            if (y > gPad->GetUymax()) continue;
-         }
+      // the error band ("3" and "4") is a filled polygon: it is cut off at the
+      // frame by the clipping of the pad (TGraph::kClipFrame, set by default),
+      // like the band of a "F" TGraph. Clamping its vertices to the user range
+      // here would move them, so that the shape of the band would change with
+      // the axis range, see https://github.com/root-project/root/issues/23491
+      if (!option0 && !option3) {
+         if (x < gPad->GetUxmin()) continue;
+         if (x > gPad->GetUxmax()) continue;
+         if (y < gPad->GetUymin()) continue;
+         if (y > gPad->GetUymax()) continue;
       }
       ex = theEX[i];
       ey = theEY[i];
@@ -3660,8 +3573,10 @@ void TGraphPainter::PaintGraphErrors(TGraph *theGraph, Option_t *option)
       }
       yup  = yup2;
       ylow = ylow2;
-      if (yup2  > gPad->GetUymax()) yup2  =  gPad->GetUymax();
-      if (ylow2 < gPad->GetUymin()) ylow2 =  gPad->GetUymin();
+      if (!option3) {
+         if (yup2  > gPad->GetUymax()) yup2  =  gPad->GetUymax();
+         if (ylow2 < gPad->GetUymin()) ylow2 =  gPad->GetUymin();
+      }
 
       //  draw the error rectangles
       if (option2) {
@@ -4151,6 +4066,13 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
          theHist->GetYaxis()->SetLabelOffset(999.);
          theHist->GetYaxis()->SetAxisColor(gPad->GetFrameFillColor());
       }
+
+      // after Unzoom menu command min/max can be 0 and should be reset
+      if ((theHist->GetMinimum() == theHist->GetMaximum()) && (theHist->GetMinimum() != -1111)) {
+         theHist->SetMinimum(theGraph->GetYaxis()->GetXmin());
+         theHist->SetMaximum(theGraph->GetYaxis()->GetXmax());
+      }
+
       TString opth = "0";
       if (lxp) opth.Append("x+");
       if (lyp) opth.Append("y+");
@@ -4214,9 +4136,6 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
       if (axis) {
          // Reverse the X axis
          Double_t GL = 0.;
-         theHist->GetXaxis()->SetTickLength(0.);
-         theHist->GetXaxis()->SetLabelOffset(999.);
-         gPad->Update();
          TString optax = "-SDH";
          if (gPad->GetGridx()) {
             if (gPad->GetLogy()) {
@@ -4259,6 +4178,7 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
          theReversedXaxis->SetLabelColor(theGraph->GetXaxis()->GetLabelColor());
          theReversedXaxis->SetTickLength(TLX);
          theReversedXaxis->Paint();
+         delete theReversedXaxis;
       }
 
       // Reverse X coordinates
@@ -4284,7 +4204,6 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
       if (axis) {
          // Reverse the Y axis
          Double_t GL = 0.;
-         gPad->Update();
          TString optax = "-SDH";
          if (gPad->GetGridy()) {
             if (gPad->GetLogx()) {
@@ -4299,14 +4218,21 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
          else     xpos = gPad->GetUxmin();
          if (gPad->GetLogx()) xpos = TMath::Power(10,xpos);
          TGaxis *theReversedYaxis;
+         Double_t ymin = theHist->GetMinimum();
+         Double_t ymax = theHist->GetMaximum();
+         if (ymin == ymax) {
+            ymin = theGraph->GetYaxis()->GetXmin();
+            ymax = theGraph->GetYaxis()->GetXmax();
+         }
+
          if (gPad->GetLogy()) {
             optax.Append("G");
             theReversedYaxis = new TGaxis(xpos,
                                     TMath::Power(10,gPad->GetUymax()),
                                     xpos,
                                     TMath::Power(10,gPad->GetUymin()),
-                                    theGraph->GetYaxis()->GetXmin(),
-                                    theGraph->GetYaxis()->GetXmax(),
+                                    ymin,
+                                    ymax,
                                     theHist->GetNdivisions("Y"),
                                     optax.Data(), GL);
             if (theHist->GetYaxis()->GetMoreLogLabels()) theReversedYaxis->SetMoreLogLabels();
@@ -4315,8 +4241,8 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
                                     gPad->GetUymax(),
                                     xpos,
                                     gPad->GetUymin(),
-                                    theGraph->GetYaxis()->GetXmin(),
-                                    theGraph->GetYaxis()->GetXmax(),
+                                    ymin,
+                                    ymax,
                                     theHist->GetNdivisions("Y"),
                                     optax.Data(), GL);
          }
@@ -4326,6 +4252,7 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
          theReversedYaxis->SetTickLength(-TLY);
          theReversedYaxis->SetLabelOffset(LOY-TLY);
          theReversedYaxis->Paint();
+         delete theReversedYaxis;
       }
 
       // Reverse Y coordinates
@@ -4356,6 +4283,8 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
 
    PaintHelper(theReversedGraph,opt.Data());
 
+   delete theReversedGraph;
+
    theHist->GetXaxis()->SetLabelOffset(LOX);
    theHist->GetXaxis()->SetTickLength(TLX);
    theHist->GetYaxis()->SetLabelOffset(LOY);
@@ -4371,42 +4300,36 @@ void TGraphPainter::PaintGraphReverse(TGraph *theGraph, Option_t *option)
 void TGraphPainter::PaintScatter(TScatter *theScatter, Option_t* chopt)
 {
 
-   Int_t optionAxis;
+   TGraph* theGraph = theScatter->GetGraph();
+
+   Int_t optionAxis, optionSkipCol;
 
    TString opt = chopt;
    opt.ToUpper();
 
-   if (opt.Contains("A")) optionAxis  = 1;  else optionAxis  = 0;
+   if (opt.Contains("A"))       optionAxis     = 1;  else optionAxis     = 0;
+   if (opt.Contains("SKIPCOL")) optionSkipCol  = 1;  else optionSkipCol  = 0;
 
-   double *theX         = theScatter->GetGraph()->GetX();
-   double *theY         = theScatter->GetGraph()->GetY();
-   int n                = theScatter->GetGraph()->GetN();
+   double *theX         = theGraph->GetX();
+   double *theY         = theGraph->GetY();
+   int n                = theGraph->GetN();
    double *theColor     = theScatter->GetColor();
    double *theSize      = theScatter->GetSize();
    double MinMarkerSize = theScatter->GetMinMarkerSize();
    double MaxMarkerSize = theScatter->GetMaxMarkerSize();
 
-   double minx =  DBL_MAX;
-   double maxx = -DBL_MAX;
-   double miny =  DBL_MAX;
-   double maxy = -DBL_MAX;
-   double minc =  DBL_MAX;
-   double maxc = -DBL_MAX;
-   double mins =  DBL_MAX;
-   double maxs = -DBL_MAX;
-   for (int i=0; i<n; i++) {
-      minx = TMath::Min(minx,theX[i]);
-      maxx = TMath::Max(maxx,theX[i]);
-      miny = TMath::Min(miny,theY[i]);
-      maxy = TMath::Max(maxy,theY[i]);
-      if (theColor) {
-         minc = TMath::Min(minc,theColor[i]);
-         maxc = TMath::Max(maxc,theColor[i]);
-      }
-      if (theSize) {
-         mins = TMath::Min(mins,theSize[i]);
-         maxs = TMath::Max(maxs,theSize[i]);
-      }
+   double minx = TMath::MinElement(n, theX);
+   double maxx = TMath::MaxElement(n, theX);
+   double miny = TMath::MinElement(n, theY);
+   double maxy = TMath::MaxElement(n, theY);
+   double minc = 0, maxc = 0., mins = 0., maxs = 0.;
+   if (theColor) {
+      minc = TMath::MinElement(n, theColor);
+      maxc = TMath::MaxElement(n, theColor);
+   }
+   if (theSize) {
+      mins = TMath::MinElement(n, theSize);
+      maxs = TMath::MaxElement(n, theSize);
    }
 
    // Make sure minimum and maximum values are different
@@ -4457,55 +4380,81 @@ void TGraphPainter::PaintScatter(TScatter *theScatter, Option_t* chopt)
    }
 
    TH2F *h = theScatter->GetHistogram();
-   if (optionAxis) h->Paint(" ");
-   if (h->GetMinimum() != h->GetMaximum()) {
-      if (minc<h->GetMinimum()) minc = h->GetMinimum();
-      if (maxc>h->GetMaximum()) maxc = h->GetMaximum();
-   }
+   h->SetContour(gStyle->GetNumberOfColors()); // Ensure same number of divisions in underlying hist than in TScatter palette
+   if (optionAxis) {
+      h->Paint("COL1"); // avoid h empty bins to be drawn as background if negative Z values in scatter plot
+      if (h->GetMinimum() < h->GetMaximum()) {
+         if (minc<h->GetMinimum()) minc = h->GetMinimum();
+         if (maxc>h->GetMaximum()) maxc = h->GetMaximum();
+      } else {
+         Error("PaintScatter", "Minimal (%g) and Maximal (%g) values of the internal histogram are not valid",h->GetMinimum(),h->GetMaximum());
+      }
 
-   // Define and paint palette
-   if (theColor) {
-      TPaletteAxis *palette;
-      TList *functions = theScatter->GetGraph()->GetListOfFunctions();
-      palette = (TPaletteAxis*)functions->FindObject("palette");
-      TView *view = gPad->GetView();
-      if (palette) {
-         if (view) {
-            if (!palette->TestBit(TPaletteAxis::kHasView)) {
-               functions->Remove(palette);
-               delete palette; palette = nullptr;
-            }
-         } else {
-            if (palette->TestBit(TPaletteAxis::kHasView)) {
-               functions->Remove(palette);
-               delete palette; palette = nullptr;
+      // Define and paint palette
+      if (theColor) {
+         TPaletteAxis *palette;
+         TList *functions = theGraph->GetListOfFunctions();
+         palette = (TPaletteAxis*)functions->FindObject("palette");
+         TView *view = gPad->GetView();
+         if (palette) {
+            if (view) {
+               if (!palette->TestBit(TPaletteAxis::kHasView)) {
+                  functions->Remove(palette);
+                  delete palette; palette = nullptr;
+               }
+            } else {
+               if (palette->TestBit(TPaletteAxis::kHasView)) {
+                  functions->Remove(palette);
+                  delete palette; palette = nullptr;
+               }
             }
          }
-      }
-      if (!palette) {
-         Double_t xup  = gPad->GetUxmax();
-         Double_t x2   = gPad->PadtoX(gPad->GetX2());
-         Double_t ymin = gPad->PadtoY(gPad->GetUymin());
-         Double_t ymax = gPad->PadtoY(gPad->GetUymax());
-         Double_t xr   = 0.05*(gPad->GetX2() - gPad->GetX1());
-         Double_t xmin = gPad->PadtoX(xup +0.1*xr);
-         Double_t xmax = gPad->PadtoX(xup + xr);
-         if (xmax > x2) xmax = gPad->PadtoX(gPad->GetX2()-0.01*xr);
-         palette = new TPaletteAxis(xmin,ymin,xmax,ymax,minc,maxc);
-         palette->SetLabelColor(h->GetZaxis()->GetLabelColor());
-         palette->SetLabelFont(h->GetZaxis()->GetLabelFont());
-         palette->SetLabelOffset(h->GetZaxis()->GetLabelOffset());
-         palette->SetLabelSize(h->GetZaxis()->GetLabelSize());
-         palette->SetTitleOffset(h->GetZaxis()->GetTitleOffset());
-         palette->SetTitleSize(h->GetZaxis()->GetTitleSize());
-         palette->SetNdivisions(h->GetZaxis()->GetNdivisions());
-         palette->SetTitle(h->GetZaxis()->GetTitle());
-         palette->SetTitleColor(h->GetZaxis()->GetTitleColor());
-         palette->SetTitleFont(h->GetZaxis()->GetTitleFont());
+         if (!palette) {
+            Double_t xup  = gPad->GetUxmax();
+            Double_t x2   = gPad->PadtoX(gPad->GetX2());
+            Double_t ymin = gPad->PadtoY(gPad->GetUymin());
+            Double_t ymax = gPad->PadtoY(gPad->GetUymax());
+            Double_t xr   = 0.05*(gPad->GetX2() - gPad->GetX1());
+            Double_t xmin = gPad->PadtoX(xup +0.1*xr);
+            Double_t xmax = gPad->PadtoX(xup + xr);
+            if (xmax > x2) xmax = gPad->PadtoX(gPad->GetX2()-0.01*xr);
+            palette = new TPaletteAxis(xmin,ymin,xmax,ymax,minc,maxc);
+            palette->SetLabelColor(h->GetZaxis()->GetLabelColor());
+            palette->SetLabelFont(h->GetZaxis()->GetLabelFont());
+            palette->SetLabelOffset(h->GetZaxis()->GetLabelOffset());
+            palette->SetLabelSize(h->GetZaxis()->GetLabelSize());
+            palette->SetTitleOffset(h->GetZaxis()->GetTitleOffset());
+            palette->SetTitleSize(h->GetZaxis()->GetTitleSize());
+            palette->SetNdivisions(h->GetZaxis()->GetNdivisions());
+            palette->SetTitle(h->GetZaxis()->GetTitle());
+            palette->SetTitleColor(h->GetZaxis()->GetTitleColor());
+            palette->SetTitleFont(h->GetZaxis()->GetTitleFont());
 
-         functions->AddFirst(palette);
+            functions->AddFirst(palette);
+         }
+         if (palette) palette->Paint();
       }
-      if (palette) palette->Paint();
+   } else {
+      TScatter *s;
+      TIter next(gPad->GetListOfPrimitives());
+      while ((s = (TScatter *)next())) {
+         if (!s->InheritsFrom(TScatter::Class())) continue;
+         if (theColor) {
+            double *ColorInPad = s->GetColor();
+            if (ColorInPad) {
+               minc = TMath::MinElement(n, ColorInPad);
+               maxc = TMath::MaxElement(n, ColorInPad);
+            }
+         }
+         if (theSize) {
+            double *SizeInPad = s->GetSize();
+            if (SizeInPad) {
+               mins = TMath::MinElement(n, SizeInPad);
+               maxs = TMath::MaxElement(n, SizeInPad);
+            }
+         }
+         break;
+      }
    }
 
    // Draw markers
@@ -4529,8 +4478,14 @@ void TGraphPainter::PaintScatter(TScatter *theScatter, Option_t* chopt)
          } else {
             c = theColor[i];
          }
-         if (c<minc) continue;
-         if (c>maxc) continue;
+         if (c<minc) {
+            if (optionSkipCol) continue;
+            c = minc;
+         }
+         if (c>maxc) {
+            if (optionSkipCol) continue;
+            c = maxc;
+         }
          nc = TMath::Nint(((c-minc)/(maxc-minc))*(nbcol-1));
          if (nc > nbcol-1) nc = nbcol-1;
          theScatter->SetMarkerColor(gStyle->GetColorPalette(nc));
@@ -4542,17 +4497,262 @@ void TGraphPainter::PaintScatter(TScatter *theScatter, Option_t* chopt)
       if (theColor || theSize) theScatter->TAttMarker::Modify();
       if (logx) {
         if (theX[i]>0) x = log10(theX[i]);
-        else break;
+        else
+           continue;
       } else {
         x = theX[i];
       }
       if (logy) {
         if (theY[i]>0) y = log10(theY[i]);
-        else break;
+        else
+           continue;
       } else {
         y = theY[i];
       }
       gPad->PaintPolyMarker(1,&x,&y);
+   }
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
+/// Paint a scatter plot
+
+void TGraphPainter::PaintScatter2D(TScatter2D *theScatter, Option_t* chopt)
+{
+
+   TGraph2D* theGraph = theScatter->GetGraph();
+
+   Int_t optionSAME = 0, optionSkipCol = 0, optionLOGC = 1, optionLOGS = 0, optionP = 0;
+
+   TString opt = chopt;
+   opt.ToUpper();
+
+   if (opt.Contains("SAME")) {
+      optionSAME = 1;
+      opt.ReplaceAll("SAME"," ");
+   }
+   if (opt.Contains("SKIPCOL")) {
+      optionSkipCol = 1;
+      opt.ReplaceAll("SKIPCOL"," ");
+   }
+   if (opt.Contains("LOGC")) {
+      optionLOGC = 2;
+      opt.ReplaceAll("LOGC"," ");
+   }
+   if (opt.Contains("LOGS")) {
+      optionLOGS = 1;
+      opt.ReplaceAll("LOGS"," ");
+   }
+   if (opt.Contains("P")) {
+      optionP = 1;
+      opt.ReplaceAll("P"," ");
+   }
+
+   opt.Append("TRI0");
+
+   double *theX         = theGraph->GetX();
+   double *theY         = theGraph->GetY();
+   double *theZ         = theGraph->GetZ();
+   int n                = theGraph->GetN();
+   double *theColor     = theScatter->GetColor();
+   double *theSize      = theScatter->GetSize();
+   double MinMarkerSize = theScatter->GetMinMarkerSize();
+   double MaxMarkerSize = theScatter->GetMaxMarkerSize();
+
+   double minc = 0, maxc = 0., mins = 0., maxs = 0.;
+   if (theColor) {
+      minc = TMath::MinElement(n, theColor);
+      maxc = TMath::MaxElement(n, theColor);
+   }
+   if (theSize) {
+      mins = TMath::MinElement(n, theSize);
+      maxs = TMath::MaxElement(n, theSize);
+   }
+
+   // Make sure minimum and maximum values are different
+   Double_t d, e = 0.1;
+   if (theColor) {
+      if (minc == maxc) {
+         if (theColor[0] == 0.) {
+            minc = -e;
+            maxc = e;
+         } else {
+            d = TMath::Abs(theColor[0]*e);
+            minc = theColor[0] - d;
+            maxc = theColor[0] + d;
+         }
+      }
+   }
+   if (theSize) {
+      if (mins == maxs) {
+         if (theSize[0] == 0.) {
+            mins = -e;
+            maxs = e;
+         } else {
+            d = TMath::Abs(theSize[0]*e);
+            mins = theSize[0] - d;
+            maxs = theSize[0] + d;
+         }
+      }
+   }
+
+   theGraph->SetTitle(theScatter->GetTitle());
+
+   if (!optionSAME) {
+      theGraph->Paint(opt.Data());
+
+      // Define and paint palette
+      if (theColor) {
+         TList *functions = theScatter->GetGraph()->GetListOfFunctions();
+         TPaletteAxis *palette = nullptr;
+         palette = (TPaletteAxis*)functions->FindObject("palette");
+         TView *view = gPad->GetView();
+         if (palette) {
+            if (view) {
+               if (!palette->TestBit(TPaletteAxis::kHasView)) {
+                  functions->Remove(palette);
+                  delete palette; palette = nullptr;
+               }
+            } else {
+               if (palette->TestBit(TPaletteAxis::kHasView)) {
+                  functions->Remove(palette);
+                  delete palette; palette = nullptr;
+               }
+            }
+         }
+         if (!palette) {
+            Double_t xup  = gPad->GetUxmax();
+            Double_t x2   = gPad->PadtoX(gPad->GetX2());
+            Double_t ymin = gPad->PadtoY(gPad->GetUymin());
+            Double_t ymax = gPad->PadtoY(gPad->GetUymax());
+            Double_t xr   = 0.05*(gPad->GetX2() - gPad->GetX1());
+            Double_t xmin = gPad->PadtoX(xup +0.1*xr);
+            Double_t xmax = gPad->PadtoX(xup + xr);
+            if (xmax > x2) xmax = gPad->PadtoX(gPad->GetX2()-0.01*xr);
+            palette = new TPaletteAxis(xmin,ymin,xmax,ymax,minc,maxc);
+            palette->SetLog(optionLOGC);
+            palette->SetLabelColor(theGraph->GetZaxis()->GetLabelColor());
+            palette->SetLabelFont(theGraph->GetZaxis()->GetLabelFont());
+            palette->SetLabelOffset(theGraph->GetZaxis()->GetLabelOffset());
+            palette->SetLabelSize(theGraph->GetZaxis()->GetLabelSize());
+            //palette->SetTitleOffset(theGraph->GetZaxis()->GetTitleOffset());
+            palette->SetTitleSize(theGraph->GetZaxis()->GetTitleSize());
+            palette->SetNdivisions(theGraph->GetZaxis()->GetNdivisions());
+            //palette->SetTitle(theGraph->GetTitle());
+            //palette->SetTitleColor(theGraph->GetZaxis()->GetTitleColor());
+            //palette->SetTitleFont(theGraph->GetZaxis()->GetTitleFont());
+
+            functions->AddFirst(palette);
+         }
+         TString scTitle(theScatter->GetTitle());
+         if (palette && scTitle.CountChar(';') == 4) {
+            auto pos = scTitle.Last(';') + 1;
+            auto cTitle = scTitle(pos, scTitle.Length() - pos);
+            palette->SetTitle(cTitle.Data());
+         }
+         if (palette && !optionP) palette->Paint();
+      }
+   } else {
+      TScatter2D *s2;
+      TIter next(gPad->GetListOfPrimitives());
+      while ((s2 = (TScatter2D *)next())) {
+         if (!s2->InheritsFrom(TScatter2D::Class())) continue;
+         TString opt2 = s2->GetDrawOption();
+         if (opt2.Contains("LOGC")) optionLOGC = 2;
+         else optionLOGC = 1;
+         if (opt2.Contains("LOGS")) optionLOGS = 1;
+         else optionLOGS = 0;
+         if (theColor) {
+            double *ColorInPad = s2->GetColor();
+            if (ColorInPad) {
+               minc = TMath::MinElement(n, ColorInPad);
+               maxc = TMath::MaxElement(n, ColorInPad);
+            }
+         }
+         if (theSize) {
+            double *SizeInPad = s2->GetSize();
+            if (SizeInPad) {
+               mins = TMath::MinElement(n, SizeInPad);
+               maxs = TMath::MaxElement(n, SizeInPad);
+            }
+         }
+         break;
+      }
+   }
+
+   // Draw markers
+   auto nbcol = gStyle->GetNumberOfColors();
+   int logx = gPad->GetLogx();
+   int logy = gPad->GetLogy();
+   int logz = gPad->GetLogz();
+   int logc = 0;
+   if (optionLOGC == 2) logc =1;
+   if (theColor && logc) {
+      if (minc>0) minc = log10(minc);
+      if (maxc>0) maxc = log10(maxc);
+   }
+   if (theSize && optionLOGS) {
+      if (mins>0) mins = log10(mins);
+      if (maxs>0) maxs = log10(maxs);
+   }
+   theScatter->SetMarkerColor(theScatter->GetMarkerColor());
+   theScatter->TAttMarker::Modify();
+   double x,y,z,c,s,ms;
+   int nc;
+   for (Int_t i = 0; i < n; i++) {
+      if (theColor) {
+         c = theColor[i];
+         if (logc){
+            if (theColor[i]>0) c = log10(theColor[i]);
+            else continue;
+         } else {
+            c = theColor[i];
+         }
+         if (c<minc) {
+            if (optionSkipCol) continue;
+            c = minc;
+         }
+         if (c>maxc) {
+            if (optionSkipCol) continue;
+            c = maxc;
+         }
+         nc = TMath::Nint(((c-minc)/(maxc-minc))*(nbcol-1));
+         if (nc > nbcol-1) nc = nbcol-1;
+         theScatter->SetMarkerColor(gStyle->GetColorPalette(nc));
+      }
+      if (theSize)  {
+         if (optionLOGS){
+            if (theSize[i]>0) s = log10(theSize[i]);
+            else continue;
+         } else {
+            s = theSize[i];
+         }
+         ms = (MaxMarkerSize-MinMarkerSize)*((s-mins)/(maxs-mins))+MinMarkerSize;
+         theScatter->SetMarkerSize(ms);
+      }
+      theScatter->TAttMarker::Modify();
+      if (logx) {
+        if (theX[i]>0) x = log10(theX[i]);
+        else
+           continue;
+      } else {
+        x = theX[i];
+      }
+      if (logy) {
+        if (theY[i]>0) y = log10(theY[i]);
+        else
+           continue;
+      } else {
+        y = theY[i];
+      }
+      if (logz) {
+        if (theZ[i]>0) z = log10(theZ[i]);
+        else
+           continue;
+      } else {
+        z = theZ[i];
+      }
+      gPad->PaintMarker3D(x, y, z);
    }
 }
 
@@ -4688,13 +4888,13 @@ void TGraphPainter::PaintPolyLineHatches(TGraph *theGraph, Int_t n, const Double
       } else {
          a1  = TMath::ATan((yi1-yi0)/(xi1-xi0));
       }
-      if (xi1<xi0) a1 = a1+3.14159;
+      if (xi1<xi0) a1 = a1+TMath::Pi();
       if (xi2==xi0) {
          a2 = TMath::PiOver2();
       } else {
          a2  = TMath::ATan((yi0-yi2)/(xi0-xi2));
       }
-      if (xi0<xi2) a2 = a2+3.14159;
+      if (xi0<xi2) a2 = a2+TMath::Pi();
       x1 = xi0-w*TMath::Sin(a1);
       y1 = yi0+w*TMath::Cos(a1);
       x2 = xi0-w*TMath::Sin(a2);
@@ -4706,8 +4906,8 @@ void TGraphPainter::PaintPolyLineHatches(TGraph *theGraph, Int_t n, const Double
       } else {
          a3 = TMath::ATan((ym-yi0)/(xm-xi0));
       }
-      x3 = xi0-w*TMath::Sin(a3+1.57079);
-      y3 = yi0+w*TMath::Cos(a3+1.57079);
+      x3 = xi0-w*TMath::Sin(a3+TMath::PiOver2());
+      y3 = yi0+w*TMath::Cos(a3+TMath::PiOver2());
       // Rotate (x3,y3) by PI around (xi0,yi0) if it is not on the (xm,ym) side.
       if ((xm-xi0)*(x3-xi0)<0 && (ym-yi0)*(y3-yi0)<0) {
          x3 = 2*xi0-x3;
@@ -4730,8 +4930,8 @@ void TGraphPainter::PaintPolyLineHatches(TGraph *theGraph, Int_t n, const Double
       } else {
          a3 = TMath::ATan((ym-yf[0])/(xm-xf[0]));
       }
-      x3 = xf[0]+w*TMath::Sin(a3+1.57079);
-      y3 = yf[0]-w*TMath::Cos(a3+1.57079);
+      x3 = xf[0]+w*TMath::Sin(a3+TMath::PiOver2());
+      y3 = yf[0]-w*TMath::Cos(a3+TMath::PiOver2());
       if ((xm-xf[0])*(x3-xf[0])<0 && (ym-yf[0])*(y3-yf[0])<0) {
          x3 = 2*xf[0]-x3;
          y3 = 2*yf[0]-y3;
@@ -4746,20 +4946,21 @@ void TGraphPainter::PaintPolyLineHatches(TGraph *theGraph, Int_t n, const Double
    Double_t xc, yc, c1, b1, c2, b2;
    Bool_t cross = kFALSE;
    Int_t nf2 = nf;
+   const Double_t eps = 1e-12; // float precision
    for (i=nf2; i>0; i--) {
       for (j=i-1; j>0; j--) {
-         if (xt[i-1]==xt[i] || xt[j-1]==xt[j]) continue;
+         if (TMath::Abs(xt[i-1]-xt[i]) < eps || TMath::Abs(xt[j-1]-xt[j]) < eps) continue;
          c1  = (yt[i-1]-yt[i])/(xt[i-1]-xt[i]);
          b1  = yt[i]-c1*xt[i];
          c2  = (yt[j-1]-yt[j])/(xt[j-1]-xt[j]);
          b2  = yt[j]-c2*xt[j];
-         if (c1 != c2) {
+         if (TMath::Abs(c1 - c2) > eps) {
             xc = (b2-b1)/(c1-c2);
             yc = c1*xc+b1;
-            if (xc>TMath::Min(xt[i],xt[i-1]) && xc<TMath::Max(xt[i],xt[i-1]) &&
-                xc>TMath::Min(xt[j],xt[j-1]) && xc<TMath::Max(xt[j],xt[j-1]) &&
-                yc>TMath::Min(yt[i],yt[i-1]) && yc<TMath::Max(yt[i],yt[i-1]) &&
-                yc>TMath::Min(yt[j],yt[j-1]) && yc<TMath::Max(yt[j],yt[j-1])) {
+            if (xc>TMath::Min(xt[i],xt[i-1])+eps && xc<TMath::Max(xt[i],xt[i-1])-eps &&
+                xc>TMath::Min(xt[j],xt[j-1])+eps && xc<TMath::Max(xt[j],xt[j-1])-eps &&
+                yc>TMath::Min(yt[i],yt[i-1])+eps && yc<TMath::Max(yt[i],yt[i-1])-eps &&
+                yc>TMath::Min(yt[j],yt[j-1])+eps && yc<TMath::Max(yt[j],yt[j-1])-eps) {
                nf++; xf[nf] = xt[i]; yf[nf] = yt[i];
                nf++; xf[nf] = xc   ; yf[nf] = yc;
                i = j;

@@ -95,11 +95,8 @@ sap.ui.define([
             data._handle.changed = true;
          }
 
-         let exec = '', item = pars.path.substr(1), obj;
-
-         if (data._painter) {
-            obj = data._painter.snapid ? data._painter.getObject() : null;
-         }
+         let exec = '', item = pars.path.substr(1),
+             obj = data._painter?.getSnapId() ? data._painter.getObject() : null;
 
          if (obj) {
             if ((data._kind === 'TAttLine') && (obj.fLineColor !== undefined) && (obj.fLineStyle !== undefined) && (obj.fLineWidth !== undefined)) {
@@ -288,7 +285,7 @@ sap.ui.define([
          // TAxis belongs to main painter like TH1, therefore submit commands there
          const main = is_gaxis ? handle : handle.hist_painter;
 
-         if (main?.snapid)
+         if (main?.getSnapId())
             main.interactiveRedraw('pad', exec, kind);
          else
             this.currentPadPainter.redraw();
@@ -446,6 +443,7 @@ sap.ui.define([
             painter.options.Error = !!painter.options.Error;
             painter.options.Palette = !!painter.options.Palette;
             painter.options.Zero = !!painter.options.Zero;
+            painter.options.Scat = !!painter.options.Scat;
             let model = new JSONModel({ opts: painter.options });
             model.attachPropertyChange({ options: painter.options }, this.processHistModelChange, this);
             await this.addFragment(oPage, 'Hist', model);
@@ -460,10 +458,9 @@ sap.ui.define([
 
          for (let n = 0; n < cont.length; ++n)
             if (cont[n] && cont[n].ged_fragment) {
-               let model = cont[n].getModel();
-
-               let func = model.getProperty('/specialRefresh');
-               if (func && (typeof func == 'function'))
+               let model = cont[n].getModel(),
+                   func = model.getProperty('/specialRefresh');
+               if (func && (typeof this[func] === 'function'))
                   this[func](model);
                else
                   model.refresh();

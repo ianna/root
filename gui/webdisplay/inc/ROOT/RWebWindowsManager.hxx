@@ -1,6 +1,5 @@
 // Author: Sergey Linev <s.linev@gsi.de>
 // Date: 2017-10-16
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2019, Rene Brun and Fons Rademakers.               *
@@ -10,8 +9,8 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 
-#ifndef ROOT7_RWebWindowsManager
-#define ROOT7_RWebWindowsManager
+#ifndef ROOT_RWebWindowsManager
+#define ROOT_RWebWindowsManager
 
 #include <memory>
 #include <string>
@@ -51,6 +50,7 @@ private:
    bool fUseHttpThrd{false};              ///<! use special thread for THttpServer
    bool fUseSenderThreads{false};         ///<! use extra threads for sending data from RWebWindow to clients
    float fLaunchTmout{30.};               ///<! timeout in seconds to start browser process, default 30s
+   float fReconnectTmout{15.};            ///<! timeout in seconds to reconnect connection, default 15s
    bool fExternalProcessEvents{false};    ///<! indicate that there are external process events engine
    std::unique_ptr<TExec> fAssgnExec;     ///<! special exec to assign thread id via ProcessEvents
    WebWindowShowCallback_t fShowCallback; ///<! function called for each RWebWindow::Show call
@@ -64,6 +64,9 @@ private:
 
    /// Returns timeout for launching new browser process
    float GetLaunchTmout() const { return fLaunchTmout; }
+
+   /// Returns timeout for launching new browser process
+   float GetReconnectTmout() const { return fReconnectTmout; }
 
    void Unregister(RWebWindow &win);
 

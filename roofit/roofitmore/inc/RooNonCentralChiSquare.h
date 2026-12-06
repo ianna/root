@@ -25,7 +25,7 @@ public:
                           RooAbsReal& _k,
                           RooAbsReal& _lambda);
    RooNonCentralChiSquare(const RooNonCentralChiSquare& other, const char* name=nullptr) ;
-   TObject* clone(const char* newname) const override { return new RooNonCentralChiSquare(*this,newname); }
+   TObject* clone(const char* newname=nullptr) const override { return new RooNonCentralChiSquare(*this,newname); }
 
    void SetErrorTolerance(double t) {fErrorTol = t;}
    void SetMaxIters(Int_t mi) {fMaxIters = mi;}
@@ -40,11 +40,11 @@ protected:
    RooRealProxy x ;
    RooRealProxy k ;
    RooRealProxy lambda ;
-   double fErrorTol;
-   Int_t fMaxIters;
-   bool fForceSum;
-   mutable bool fHasIssuedConvWarning;
-   mutable bool fHasIssuedSumWarning;
+   double fErrorTol = 0.0;
+   Int_t fMaxIters = 0;
+   bool fForceSum = false;
+   mutable bool fHasIssuedConvWarning = false;
+   mutable bool fHasIssuedSumWarning = false;
    double evaluate() const override ;
 
 private:

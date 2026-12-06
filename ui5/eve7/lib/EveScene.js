@@ -2,9 +2,11 @@
 
 // TODO: add dependency from JSROOT components
 
-sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
+sap.ui.define(['rootui5/eve7/lib/EveManager', 'rootui5/eve7/lib/ElementMaker'], function(EveManager, ElementMaker) {
 
    "use strict";
+
+   const kIdentity = [1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1];
 
    /// constructor, handle for REveScene class
 
@@ -16,55 +18,50 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          this.id      = sceneInfo.fSceneId;
          this.glctrl  = glctrl;
          this.creator = glctrl.viewer.creator;
-         this.id2obj_map  = new Map; // base on element id
+         this.id2obj_map  = new Map; // element id -> the object that draws the element
+         this.id2node_map = new Map; // element id -> the element's node, see makeNode()
+
+         // Raised when an element is added, removed or rebuilt; the viewer then
+         // recomputes this scene's box.
+         this.content_stamp = 0;
+         // Raised when an element's matrix changes, from the server or by Motion;
+         // near and far follow the scene's current box.
+         this.trans_stamp = 0;
 
          this.IsOverlay = mgr.GetElement(sceneInfo.fSceneId).IsOverlay;
          this.first_time = true;
-         this.need_visibility_update = false;
 
          // register ourself for scene events
          this.mgr.RegisterSceneReceiver(this.id, this);
-
-         if(this.mgr.is_rcore) {
-            this.SelectElement = this.SelectElementRCore;
-            this.UnselectElement = this.UnselectElementRCore;
-         } else {
-            this.SelectElement = this.SelectElementStd;
-            this.UnselectElement = this.UnselectElementStd;
-         }
       }
 
       //==============================================================================
       // Render object creation / management
       //==============================================================================
 
+      /** Make the drawing of `elem` through the maker class registered for
+        * its rnr_func. An rnr_func without a class is logged as an error and
+        * the element is not drawn. The drawing keeps its maker in `maker`, and
+        * the maker the drawing in `obj3d`. */
       makeGLRepresentation(elem) {
          if (!elem.render_data) return null;
 
          try {
             let fname = elem.render_data.rnr_func;
-            let obj3d = this.creator[fname](elem, elem.render_data);
+            let Maker = ElementMaker.get(fname);
+            if (!Maker) {
+               console.error("EveScene: no maker class registered for rnr_func " + fname +
+                             ", element " + elem.fName + " (" + elem.fElementId + ") is not drawn");
+               return null;
+            }
+            let maker = new Maker(this, elem);
+            let obj3d = maker.build(elem.render_data);
 
             if (obj3d) {
-               // Used by JSRoot
-               obj3d._typename = this.creator.GenerateTypeName(obj3d);
-
                obj3d.eve_el = elem; // reference to the EveElement
                obj3d.scene = this;  // required for change processing, esp. highlight/selection
-
-               // SL: this is just identifier for highlight, required to show items on other places, set in creator
-               obj3d.geo_object = elem.fMasterId || elem.fElementId;
-               obj3d.geo_name = elem.fName; // used for highlight
-
-               obj3d.matrixAutoUpdate = false;
-               if (elem.render_data.matrix) {
-                  if (this.mgr.is_rcore) {
-                     obj3d.setMatrixFromArray(elem.render_data.matrix);
-                  } else {
-                     obj3d.matrix.fromArray(elem.render_data.matrix);
-                     obj3d.updateMatrixWorld(true);
-                  }
-               }
+               obj3d.maker = maker;
+               maker.obj3d = obj3d;
 
                return obj3d;
             }
@@ -79,67 +76,195 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          return this.id2obj_map.get(elementId);
       }
 
-      create3DObjects(all_ancestor_children_visible, prnt, res3d)
+      /** Tell the maker of drawing `obj3d` that the drawing is dropped. */
+      disposeDrawing(obj3d)
       {
-         if (prnt === undefined) {
-            prnt = this.mgr.GetElement(this.id);
-            res3d = [];
-         }
+         if (obj3d && obj3d.maker) obj3d.maker.dispose();
+      }
 
-         if (!prnt || !prnt.childs) return res3d;
+      /** Dispose of every drawing in id2obj_map, before the map is cleared. */
+      disposeAllDrawings()
+      {
+         for (let obj3d of this.id2obj_map.values())
+            this.disposeDrawing(obj3d);
+      }
 
-         for (let k = 0; k < prnt.childs.length; ++k)
-         {
-            let elem = prnt.childs[k];
-            if (elem.render_data)
-            {
-               let fname = elem.render_data.rnr_func;
-               if ( ! this.creator[fname])
-               {
-                  console.error("Function " + fname + " missing in creator");
-               }
-               else
-               {
-                  let obj3d = this.makeGLRepresentation(elem);
-                  if (obj3d)
-                  {
-                     // MT - should maintain hierarchy ????
-                     // Easier to remove ... but might need sub-class of
-                     // Object3D to separate "graphical" children and structural children.
+      //------------------------------------------------------------------------
+      // The element tree
+      //
+      // Each element has a node, in id2node_map, that carries its matrix. A
+      // leaf that draws is its own node. Any other element has a group node:
+      // its `self` is the element's drawing, at identity, and its other
+      // children are the nodes of the element's children. fRnrSelf is the
+      // drawing's `visible`, fRnrChildren the group's `visibleChildren`.
+      //
+      // Motion moves nodes, and a scene's box is the server boxes moved by the
+      // world matrices of their nodes.
+      //------------------------------------------------------------------------
 
-                     res3d.push(obj3d);
+      /** A new group node for `elem`, with its matrix. It has no eve_el, so
+        * picking passes it by. */
+      makeNode(elem)
+      {
+         let node = this.glctrl.viewer.make_object("el " + elem.fElementId);
+         this.setNodeMatrix(node, elem);
+         this.nodeSetChildrenVisible(node, elem.fRnrChildren);
+         return node;
+      }
 
-                     this.id2obj_map.set(elem.fElementId, obj3d);
+      /** Add `child` to `node`, a group node or the scene container. */
+      nodeAdd(node, child)
+      {
+         node.add(child);
+      }
 
-                     obj3d.visible = elem.fRnrSelf && all_ancestor_children_visible;
-                     obj3d.all_ancestor_children_visible = all_ancestor_children_visible;
-                  }
-               }
+      /** Make `obj` the drawing of group node `node`, at identity, in place of
+        * the previous one; null removes it. */
+      nodeSetSelf(node, obj)
+      {
+         node.self = obj;
+      }
+
+      /** Show or hide the children of group node `node`; not its drawing. */
+      nodeSetChildrenVisible(node, vis)
+      {
+         node.visibleChildren = vis;
+      }
+
+      /** Replace `obj`, the own node of `elem`, by a group node with `obj` as
+        * its drawing. The group takes obj's current matrix, motion included. */
+      wrapInGroup(obj, elem)
+      {
+         let node = this.glctrl.viewer.make_object("el " + elem.fElementId);
+         node.setMatrixFromArray(obj.matrix.elements);
+         this.nodeSetChildrenVisible(node, elem.fRnrChildren);
+         let parent = obj.parent;
+         if (parent) { parent.remove(obj); parent.add(node); }
+         this.nodeSetSelf(node, obj);
+         return node;
+      }
+
+      /** Make the node of `elem` under `parentNode` and register it, see
+        * "The element tree" above. */
+      addElementNode(elem, parentNode)
+      {
+         let node = null;
+         if (!(elem.childs && elem.childs.length)) {
+            node = this.makeContent(elem);
+            if (node) {
+               this.setNodeMatrix(node, elem);
+               node.visible = elem.fRnrSelf;
+               this.id2obj_map.set(elem.fElementId, node);
             }
-
-            this.create3DObjects(elem.fRnrChildren && all_ancestor_children_visible, elem, res3d);
          }
+         if (!node) {
+            node = this.makeNode(elem);
+            this.addContent(elem, node);
+         }
+         this.nodeAdd(parentNode, node);
+         this.id2node_map.set(elem.fElementId, node);
+         this.applyMotion(elem, node);
+         return node;
+      }
 
-         return res3d;
+      /** Register the trajectory of `elem` on `node`, or drop it when `elem`
+        * does not move. The node must hold the matrix the server sent, which
+        * is the start of the trajectory. */
+      applyMotion(elem, node)
+      {
+         let mo = this.glctrl.viewer.motion;
+         if (!mo) return;
+         if (elem.motion)
+            mo.update(elem.fElementId, node, elem.motion, this);
+         else
+            mo.remove(elem.fElementId);
+      }
+
+      /** Give `elem`, a leaf, a group node, so that it can hold children. */
+      promoteToGroup(elem)
+      {
+         let node = this.wrapInGroup(this.id2node_map.get(elem.fElementId), elem);
+         this.id2node_map.set(elem.fElementId, node);
+
+         // The group carries the matrix now, so the trajectory moves it.
+         let mo = this.glctrl.viewer.motion;
+         if (mo) mo.retarget(elem.fElementId, node);
+         return node;
+      }
+
+      /** Set the matrix of `elem`'s full state on `node`; identity when it has
+        * none. Moves and motion set the node themselves. */
+      setNodeMatrix(node, elem)
+      {
+         this.applyMatrix(node, EveManager.decodeMatrix(elem.matrix) || kIdentity);
+      }
+
+      /** Set the 16 values of `m`, column-major, as the matrix of `node`. */
+      applyMatrix(node, m)
+      {
+         node.setMatrixFromArray(m);
+      }
+
+      /** Make the object that draws `elem`, or null if it does not draw. */
+      makeContent(elem)
+      {
+         return this.makeGLRepresentation(elem) || null;
+      }
+
+      /** Make the drawing of `elem` and set it as the drawing of group node
+        * `node`. Returns it, or null when `elem` does not draw. */
+      addContent(elem, node)
+      {
+         let obj3d = this.makeContent(elem);
+         if (!obj3d) return null;
+         obj3d.visible = elem.fRnrSelf;
+         this.nodeSetSelf(node, obj3d);
+         this.id2obj_map.set(elem.fElementId, obj3d);
+         return obj3d;
+      }
+
+      /** The node to put the node of `elem` under: the mother's, made a group
+        * if it is a leaf. Until the mother's node exists, the scene container;
+        * the mother adopts it when it is added. */
+      parentNodeOf(elem)
+      {
+         if (elem.fMotherId !== this.id) {
+            let pn = this.id2node_map.get(elem.fMotherId);
+            if (pn && pn === this.id2obj_map.get(elem.fMotherId))
+               pn = this.promoteToGroup(this.mgr.GetElement(elem.fMotherId));
+            if (pn) return pn;
+         }
+         return this.glctrl.getSceneContainer(this);
+      }
+
+      /** Build the nodes and drawing objects of `elem` and everything below it. */
+      buildSubtree(elem, parentNode)
+      {
+         let node = this.addElementNode(elem, parentNode);
+         if (elem.childs)
+            for (let c of elem.childs)
+               this.buildSubtree(c, node);
       }
 
       //==============================================================================
 
-      /** method insert all objects into three.js container */
+      /** Build the scene's element tree under the scene container. */
       redrawScene()
       {
          let eveScene = this.mgr.GetElement(this.id);
-         if (!this.glctrl) return;
-
-         let res3d = this.create3DObjects(true);
-         if ( ! res3d.length && this.first_time) return;
+         let childs = (eveScene && eveScene.childs) || [];
+         if (!childs.length && this.first_time) return;
 
          let cont = this.glctrl.getSceneContainer(this);
          while (cont.children.length > 0)
             cont.remove(cont.children[0]);
+         this.disposeAllDrawings();
+         this.id2obj_map.clear();
+         this.id2node_map.clear();
 
-         for (let k = 0; k < res3d.length; ++k)
-            cont.add(res3d[k]);
+         for (let c of childs)
+            this.buildSubtree(c, cont);
+         ++this.content_stamp;
 
          this.applySelectionOnSceneCreate(this.mgr.global_selection_id);
          this.applySelectionOnSceneCreate(this.mgr.global_highlight_id);
@@ -149,128 +274,186 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
 
       removeScene()
       {
-         if (!this.glctrl) return;
-
          let cont = this.glctrl.getSceneContainer(this);
          while (cont.children.length > 0)
             cont.remove(cont.children[0]);
+         this.disposeAllDrawings();
 
          this.mgr.UnRegisterSceneReceiver(this.id, this);
          this.first_time = true;
       }
 
-      update3DObjectsVisibility(arr, all_ancestor_children_visible)
+      /** Apply fRnrSelf to the element's drawing and fRnrChildren to its group
+        * node. */
+      applyVisibility(el)
       {
-         if (!arr) return;
-
-         for (let k = 0; k < arr.length; ++k)
-         {
-            let elem = arr[k];
-            if (elem.render_data)
-            {
-               let obj3d = this.getObj3D(elem.fElementId);
-               if (obj3d)
-               {
-                  obj3d.visible = elem.fRnrSelf && all_ancestor_children_visible;
-                  obj3d.all_ancestor_children_visible = all_ancestor_children_visible;
-               }
-            }
-
-            this.update3DObjectsVisibility(elem.childs, elem.fRnrChildren && all_ancestor_children_visible);
-         }
-      }
-
-      onSceneCreate(/* id */)
-      {
-         this.redrawScene();
+         let obj3d = this.getObj3D(el.fElementId);
+         if (obj3d) obj3d.visible = el.fRnrSelf;
+         let node = this.id2node_map.get(el.fElementId);
+         if (node && node !== obj3d) this.nodeSetChildrenVisible(node, el.fRnrChildren);
       }
 
       //==============================================================================
       // Scene changes processing
       //==============================================================================
 
-      beginChanges()
-      {
-      }
-
       endChanges()
       {
-         if (this.glctrl) {
-            if (this.need_visibility_update) {
-               let p = this.mgr.GetElement(this.id);
-               this.update3DObjectsVisibility(p.childs, true);
-               this.need_visibility_update = false;
-            }
-            this.glctrl.viewer.render();
-
-         }
+         // Recompute the scene box after content changes, not after moves: the
+         // 3D axis is sized from it and would follow moving objects.
+         // REveViewer::SetAxesBBox() fixes the axis extent instead.
+         this.glctrl.viewer.request_render(this.need_bbox_update);
+         this.need_bbox_update = false;
       }
 
       elementAdded(el)
       {
-         if ( ! this.glctrl) return;
+         this.need_bbox_update = true;
+         ++this.content_stamp;
+         let node = this.addElementNode(el, this.parentNodeOf(el));
 
-         let obj3d =  this.makeGLRepresentation(el);
-         if ( ! obj3d) return;
-
-         // let scene = this.mgr.GetElement(this.id);
-         let container = this.glctrl.getSceneContainer(this);
-
-         container.add(obj3d);
-
-         this.id2obj_map.set(el.fElementId, obj3d);
-
-         this.need_visibility_update = true;
+         // Adopt the nodes of children that were added before this element.
+         if (el.childs)
+            for (let c of el.childs) {
+               let cn = this.id2node_map.get(c.fElementId);
+               if (cn && cn.parent !== node) {
+                  if (cn.parent) cn.parent.remove(cn);
+                  this.nodeAdd(node, cn);
+               }
+            }
       }
 
-      replaceElement(el) {
-         if (!this.glctrl) return;
+      /** Rebuild the drawing of `el`. With `keepMatrix`, for a rebuild without
+        * new state, the node keeps its matrix. */
+      replaceElement(el, keepMatrix) {
+         // The trajectory stays with the node; a new leaf node registers it
+         // again, see addElementNode().
+         ++this.content_stamp;
 
-         let container = this.glctrl.getSceneContainer(this);
+         let node = this.id2node_map.get(el.fElementId);
+         if (!node) { this.elementAdded(el); return; }
 
          try {
             let obj3d = this.getObj3D(el.fElementId);
-
-            if(obj3d) container.remove(obj3d);
-
-            obj3d = this.makeGLRepresentation(el);
-            if (obj3d) {
-               container.add(obj3d);
-               this.id2obj_map.set(el.fElementId, obj3d);
+            this.id2obj_map.delete(el.fElementId);
+            this.disposeDrawing(obj3d);
+            if (obj3d && obj3d === node) {
+               // The element is its own node: the new drawing takes its place.
+               let m = keepMatrix ? Array.from(node.matrix.elements) : null;
+               let parent = node.parent;
+               if (parent) parent.remove(node);
+               this.id2node_map.delete(el.fElementId);
+               let n = this.addElementNode(el, parent || this.glctrl.getSceneContainer(this));
+               if (m) this.applyMatrix(n, m);
+            } else {
+               if (!keepMatrix) this.setNodeMatrix(node, el);
+               if (!this.addContent(el, node)) this.nodeSetSelf(node, null);
             }
          }
          catch (e) {
             console.error("replace element", e);
          }
-         this.need_visibility_update = true;
+      }
+
+      /** Apply one element of a "Motion" message: the same update as a
+        * kCBTrans change, outside the BeginChanges/EndChanges cycle. */
+      sceneElementMotion(msg)
+      {
+         let el = this.mgr.GetElement(msg.fElementId);
+         if (!el) return;
+
+         this.updateElementTrans(el, msg);
+
+         // No endChanges() follows, so request the render here. Going through
+         // Motion applies the viewer's render cap.
+         let mo = this.glctrl.viewer.motion;
+         if (mo)
+            mo.requestRender();
+         else
+            this.glctrl.viewer.request_render();
+      }
+
+      /** Remove the drawing of `elem`, which no longer draws. A leaf gets an
+        * empty group node in its place. */
+      dropContent(elem)
+      {
+         let obj3d = this.getObj3D(elem.fElementId);
+         if (!obj3d) return;
+         this.id2obj_map.delete(elem.fElementId);
+         this.disposeDrawing(obj3d);
+         this.need_bbox_update = true;
+         ++this.content_stamp;
+
+         let node = this.id2node_map.get(elem.fElementId);
+         if (obj3d === node) {
+            node = this.wrapInGroup(obj3d, elem);
+            this.id2node_map.set(elem.fElementId, node);
+            let mo = this.glctrl.viewer.motion;
+            if (mo) mo.retarget(elem.fElementId, node);
+         }
+         this.nodeSetSelf(node, null);
+      }
+
+      /** Apply a transformation-only change to the existing renderer object by
+        * setting msg.matrix on it. Requests no render; the callers do. */
+      updateElementTrans(el, msg)
+      {
+         let node = this.id2node_map.get(msg.fElementId);
+         if (!node) return;
+
+         let mo = this.glctrl.viewer.motion;
+
+         // Every transformation update carries the matrix; none means identity.
+         this.applyMatrix(node, EveManager.decodeMatrix(msg.matrix) || kIdentity);
+         ++this.trans_stamp;
+
+         // After the matrix is applied: Motion takes the start position from it.
+         // Every transformation update carries "motion"; null clears the trajectory.
+         if (mo && msg.motion !== undefined)
+            mo.update(msg.fElementId, node, msg.motion, this);
       }
 
       elementsRemoved(ids)
       {
+         this.need_bbox_update = true;
+         ++this.content_stamp;
+
+         let mo = this.glctrl.viewer.motion;
+
          for (let i = 0; i < ids.length; i++)
          {
             let elId  = ids[i];
+
+            // Drop the trajectory. Nothing else removes it, and a live
+            // trajectory keeps Motion's render loop running.
+            if (mo) mo.remove(elId);
+
+            // Removing the node removes the subtree below it from the scene.
+            let node = this.id2node_map.get(elId);
+            if (node && node.parent) node.parent.remove(node);
+            this.id2node_map.delete(elId);
+
             let obj3d = this.getObj3D(elId);
-            if (!obj3d) {
-               let el = this.mgr.GetElement(elId);
-               if (el && el.render_data) {
-                  console.warning("EveScene.elementsRemoved can't find obj3d ", this.mgr.GetElement(el));
-               }
-               continue;
-            }
-
-            let container = this.glctrl.getSceneContainer(this);
-            container.remove(obj3d);
-
+            if (!obj3d) continue;
             this.id2obj_map.delete(elId);
-
-            if (!this.mgr.is_rcore) {
-               if (typeof obj3d.dispose !== 'function')
-                  console.log("EveScene.elementsRemoved no dispose function for " + this.mgr.GetElement(elId)._typename, ", rnr obj ", obj3d._typename, obj3d);
-               else
-                  obj3d.dispose();
-            }
+            this.disposeDrawing(obj3d);
          }
+      }
+
+      /** A kCBRenderEntries change: the entries named in `tags` have new
+        * arrays, see ElementMaker.merge(). The drawing's maker applies them,
+        * see ElementMaker.updateEntries(). When it cannot, the drawing is
+        * rebuilt from the render data, which holds the new arrays. */
+      updateRenderEntries(el, tags)
+      {
+         let obj3d = this.getObj3D(el.fElementId);
+         if (!obj3d || !el.render_data || !el.render_data.entries) return;
+
+         if (!obj3d.maker || !obj3d.maker.updateEntries(tags)) {
+            this.replaceElement(el, true);
+            return;
+         }
+         this.glctrl.viewer.request_render();
       }
 
       sceneElementChange(msg)
@@ -279,15 +462,52 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
 
          // visibility
          if (msg.changeBit & this.mgr.EChangeBits.kCBVisibility) {
-            this.need_visibility_update = true;
+            this.applyVisibility(el);
          }
 
-         // other change bits
-         if (el.render_data) {
-            if ((el.changeBit & this.mgr.EChangeBits.kCBObjProps) || (el.changeBit & this.mgr.EChangeBits.kCBColorSelection))
-            {
-               this.replaceElement(el);
+         // Update the transformation in place.
+         if (msg.changeBit & this.mgr.EChangeBits.kCBTrans) {
+            this.updateElementTrans(el, msg);
+         }
+
+         // New contents of render data entries, same shapes: update in place.
+         if (msg.changed_entries && msg.changed_entries.length &&
+             !(msg.changeBit & this.mgr.EChangeBits.kCBObjProps)) {
+            this.updateRenderEntries(el, msg.changed_entries);
+         }
+
+         // A full update without render data: drop the drawing, set the matrix.
+         if (!el.render_data && (msg.changeBit & this.mgr.EChangeBits.kCBObjProps)) {
+            this.dropContent(el);
+            let node = this.id2node_map.get(el.fElementId);
+            if (node) {
+               this.setNodeMatrix(node, el);
+               ++this.trans_stamp;
             }
+         }
+
+         // A full update rebuilds the drawing. A core JSON change goes to the
+         // drawing's maker, see ElementMaker.refresh(); when the maker does
+         // not update the drawing in place, it is rebuilt from the cached
+         // render data and keeps the node's matrix.
+         if (el.render_data) {
+            let rebuild = !!(msg.changeBit & this.mgr.EChangeBits.kCBObjProps);
+            if (!rebuild && (msg.changeBit & this.mgr.EChangeBits.kCBCoreJson)) {
+               let obj3d = this.getObj3D(el.fElementId);
+               if (!(obj3d && obj3d.maker && obj3d.maker.refresh()))
+                  rebuild = true;
+            }
+            if (rebuild) {
+               this.need_bbox_update = true;
+               this.replaceElement(el, !(msg.changeBit & this.mgr.EChangeBits.kCBObjProps));
+            }
+         }
+
+         // A full update carries the whole transformation, motion included,
+         // and has just set the node to the matrix the server sent.
+         if (msg.changeBit & this.mgr.EChangeBits.kCBObjProps) {
+            let node = this.id2node_map.get(el.fElementId);
+            if (node) this.applyMotion(el, node);
          }
       }
 
@@ -331,10 +551,6 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
       /** interactive handler */
       processElementHighlighted(eve_el, index, event)
       {
-         // RenderCore viewer is organizing selection on stack, the last selection will set the color
-         if (!this.mgr.is_rcore && this.mgr.MatchSelection(this.mgr.global_selection_id, eve_el, index))
-            return true;
-
          // Need check for duplicates before call server, else server will un-higlight highlighted element
          if (this.mgr.MatchSelection(this.mgr.global_highlight_id, eve_el, index))
             return true;
@@ -396,57 +612,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          });
       }
 
-      SelectElementStd(selection_obj, element_id, sec_idcs, extra)
-      {
-         let obj3d = this.getObj3D( element_id );
-         if (!obj3d) return;
-
-         let outline_map = this.glctrl.viewer.outline_map;
-         // console.log("EveScene.SelectElement ", selection_obj.fName, element_id, selection_obj.fElementId, outline_map);
-
-         outline_map[element_id] = outline_map[element_id] || [];
-
-         if (outline_map[element_id][selection_obj.fElementId] !== undefined) {
-            return;
-         }
-
-         const ST_Selection = 0; // Matching THREE.OutlinePassEve.selection_enum
-         const ST_Highlight = 1;
-         let stype  = selection_obj.fName.endsWith("Selection") ? ST_Selection : ST_Highlight;
-         let oe = this.mgr.GetElement(element_id);
-
-         let res = {
-            "sel_type" : stype,
-            "sec_sel"  : (oe.fSecondarySelect && sec_idcs.length > 0) ? true : false,
-            "geom"     : []
-         };
-
-         if (!res.sec_sel) outline_map[element_id] = [];
-
-         if (obj3d.get_ctrl) {
-            let ctrl = obj3d.get_ctrl(obj3d);
-            ctrl.DrawForSelection(sec_idcs, res, extra);
-         } else {
-            res.geom.push(obj3d);
-         }
-         outline_map[element_id][selection_obj.fElementId] = res;
-
-         if (stype == ST_Highlight && selection_obj.sel_list) {
-            this.glctrl.viewer.remoteToolTip(selection_obj.sel_list[0].tooltip);
-         }
-      }
-
-      UnselectElementStd(selection_obj, element_id)
-      {
-         let outline_map = this.glctrl.viewer.outline_map;
-         // console.log("EveScene.UnselectElement ", selection_obj.fName, element_id, selection_obj.fElementId, outline_map);
-
-         if (outline_map[element_id] !== undefined) {
-            delete outline_map[element_id][selection_obj.fElementId];
-         }
-      }
-
-      SelectElementRCore(selection_obj, element_id, sec_idcs, extra)
+      SelectElement(selection_obj, element_id, sec_idcs, extra)
       {
          let obj3d = this.getObj3D( element_id );
          if (!obj3d) return;
@@ -467,6 +633,11 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          if (obj3d.get_ctrl) {
             let ctrl = obj3d.get_ctrl(obj3d);
             ctrl.DrawForSelection(sec_idcs, res, extra);
+            // RenderCore outlines only objects with a parent. Meshes made for the selected
+            // parts, e.g. digits of a box set, are not in the scene tree: give them the
+            // parent of the element's object.
+            for (let g of res.geom)
+               if (g && !g._parent) g._parent = obj3d._parent;
          } else {
             res.geom.push(obj3d);
          }
@@ -480,7 +651,7 @@ sap.ui.define(['rootui5/eve7/lib/EveManager'], function(EveManager) {
          }
       }
 
-      UnselectElementRCore(selection_obj, element_id)
+      UnselectElement(selection_obj, element_id)
       {
          let sid = selection_obj.fElementId;
          let smap = this.glctrl.viewer.selection_map;

@@ -20,8 +20,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <fstream>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -74,8 +77,6 @@ std::string const &CodegenContext::getResult(RooAbsArg const &arg)
       throw std::runtime_error("You requested the result of a vector observable outside a loop scope for it!");
    }
 
-   auto RAII(OutputScopeRangeComment(&arg));
-
    // Now, recursively call translate into the current argument to load the correct result.
    codegen(const_cast<RooAbsArg &>(arg), *this);
 
@@ -103,6 +104,15 @@ void CodegenContext::addVecObs(const char *key, int idx)
       _vecObsIndices[namePtr] = idx;
 }
 
+int CodegenContext::observableIndexOf(RooAbsArg const &arg) const
+{
+   auto it = _vecObsIndices.find(arg.namePtr());
+   if (it != _vecObsIndices.end()) {
+      return it->second;
+   }
+
+   return -1; // Not found
+}
 /// @brief Adds the input string to the squashed code body. If a class implements a translate function that wants to
 /// emit something to the squashed code body, it must call this function with the code it wants to emit. In case of
 /// loops, automatically determines if code needs to be stored inside or outside loop scope.
@@ -122,24 +132,20 @@ void CodegenContext::addToCodeBody(RooAbsArg const *klass, std::string const &in
 /// @param isScopeIndep The value determining if the input is scope dependent.
 void CodegenContext::addToCodeBody(std::string const &in, bool isScopeIndep /* = false */)
 {
-   TString indented = in;
-   indented = indented.Strip(TString::kBoth); // trim
-
-   std::string indent_str = "";
-   for (unsigned i = 0; i < _indent; ++i)
-      indent_str += "  ";
-   indented = indented.Prepend(indent_str);
-
-   // FIXME: Multiline input.
-   // indent_str += "\n";
-   // indented = indented.ReplaceAll("\n", indent_str);
+   TString trimmed = in;
+   trimmed = trimmed.Strip(TString::kBoth);
+   // Always end the line, so that the code can't affect what is added next,
+   // like a preprocessor directive that has to start a line.
+   if (!trimmed.EndsWith("\n")) {
+      trimmed += "\n";
+   }
 
    // If we are in a loop and the value is scope independent, save it at the top of the loop.
    // else, just save it in the current scope.
    if (_code.size() > 2 && isScopeIndep) {
-      _code[_code.size() - 2] += indented;
+      _code[_code.size() - 2] += trimmed;
    } else {
-      _code.back() += indented;
+      _code.back() += trimmed;
    }
 }
 
@@ -153,29 +159,53 @@ std::unique_ptr<CodegenContext::LoopScope> CodegenContext::beginLoop(RooAbsArg c
    std::string idx = "loopIdx" + std::to_string(loopLevel);
 
    std::vector<TNamed const *> vars;
-   // set the results of the vector observables
-   for (auto const &it : _vecObsIndices) {
-      if (!in->dependsOn(it.first))
-         continue;
 
-      vars.push_back(it.first);
-      _nodeNames[it.first] = "obs[" + std::to_string(it.second) + " + " + idx + "]";
+   // Figure out which vector observables are in the server tree of "in" with
+   // a single depth-first traversal that visits each node only once. This is
+   // equivalent to calling RooAbsArg::dependsOn() for each vector observable,
+   // but much faster for large computation graphs: dependsOn() doesn't
+   // deduplicate the visited nodes, so its cost scales with the number of
+   // paths in the graph instead of the number of nodes.
+   std::unordered_set<TNamed const *> reachableVecObs;
+   {
+      std::unordered_set<RooAbsArg const *> visited;
+      std::vector<RooAbsArg const *> stack{in};
+      while (!stack.empty()) {
+         RooAbsArg const *arg = stack.back();
+         stack.pop_back();
+         if (!visited.insert(arg).second)
+            continue;
+         if (_vecObsIndices.find(arg->namePtr()) != _vecObsIndices.end())
+            reachableVecObs.insert(arg->namePtr());
+         for (RooAbsArg const *server : arg->servers())
+            stack.push_back(server);
+      }
    }
 
+   // Set the results of the vector observables.
    // TODO: we are using the size of the first loop variable to the the number
    // of iterations, but it should be made sure that all loop vars are either
    // scalar or have the same size.
-   std::size_t numEntries = 1;
-   for (auto &it : vars) {
-      std::size_t n = outputSize(it);
-      if (n > 1 && numEntries > 1 && n != numEntries) {
-         throw std::runtime_error("Trying to loop over variables with different sizes!");
+   int firstObsIdx = -1;
+   for (auto const &it : _vecObsIndices) {
+      if (reachableVecObs.find(it.first) == reachableVecObs.end())
+         continue;
+
+      vars.push_back(it.first);
+      _nodeNames[it.first] = "obs[static_cast<int>(obs[" + std::to_string(2 * it.second) + "]) + " + idx + "]";
+      if (firstObsIdx == -1) {
+         firstObsIdx = it.second;
       }
-      numEntries = std::max(n, numEntries);
+   }
+
+   if (firstObsIdx == -1) {
+      throw std::runtime_error("Trying to loop over variables that are not observables!");
    }
 
    // Make sure that the name of this variable doesn't clash with other stuff
-   addToCodeBody(in, "for(int " + idx + " = 0; " + idx + " < " + std::to_string(numEntries) + "; " + idx + "++) {\n");
+   addToCodeBody(in, "#pragma clad checkpoint loop\n");
+   addToCodeBody(in, "for(int " + idx + " = 0; " + idx + " < obs[" + std::to_string(2 * firstObsIdx + 1) + "]; " + idx +
+                        "++) {\n");
 
    return std::make_unique<LoopScope>(*this, std::move(vars));
 }
@@ -203,30 +233,41 @@ std::string CodegenContext::getTmpVarName() const
 /// @param valueToSave The actual string value to save as a temporary.
 void CodegenContext::addResult(RooAbsArg const *in, std::string const &valueToSave)
 {
+   addResult(in->namePtr(), saveResult(in, valueToSave));
+}
+
+/// @brief Save an expression that depends on the input node in a temporary if it is worth it.
+/// @return The name of the temporary, or the expression itself.
+std::string CodegenContext::saveResult(RooAbsArg const *in, std::string const &valueToSave)
+{
    // std::string savedName = RooFit::Detail::makeValidVarName(in->GetName());
    std::string savedName = getTmpVarName();
 
-   // Only save values if they contain operations.
-   bool hasOperations = valueToSave.find_first_of(":-+/*") != std::string::npos;
+   // Only save values if they contain operations or they are numerals. Otherwise, we can use them directly.
+
+   // Check if string is numeric.
+   char *end;
+   std::strtod(valueToSave.c_str(), &end);
+   bool isNumeric = (*end == '\0');
+
+   const bool hasOperations = valueToSave.find_first_of(":-+/*") != std::string::npos;
 
    // If the name is not empty and this value is worth saving, save it to the correct scope.
    // otherwise, just return the actual value itself
-   if (hasOperations) {
-      // If this is a scalar result, it will go just outside the loop because
-      // it doesn't need to be recomputed inside loops.
+   if (hasOperations || isNumeric) {
       std::string outVarDecl = "const double " + savedName + " = " + valueToSave + ";\n";
       addToCodeBody(in, outVarDecl);
    } else {
       savedName = valueToSave;
    }
 
-   addResult(in->namePtr(), savedName);
+   return savedName;
 }
 
 /// @brief Function to save a RooListProxy as an array in the squashed code.
 /// @param in The list to convert to array.
 /// @return Name of the array that stores the input list in the squashed code.
-std::string CodegenContext::buildArg(RooAbsCollection const &in)
+std::string CodegenContext::buildArg(RooAbsCollection const &in, std::string const &arrayType)
 {
    if (in.empty()) {
       return "nullptr";
@@ -240,7 +281,7 @@ std::string CodegenContext::buildArg(RooAbsCollection const &in)
    bool canSaveOutside = true;
 
    std::stringstream declStrm;
-   declStrm << "double " << savedName << "[] = {";
+   declStrm << arrayType << " " << savedName << "[]{";
    for (const auto arg : in) {
       declStrm << getResult(*arg) << ",";
       canSaveOutside = canSaveOutside && isScopeIndependent(arg);
@@ -256,31 +297,11 @@ std::string CodegenContext::buildArg(RooAbsCollection const &in)
 
 std::string CodegenContext::buildArg(std::span<const double> arr)
 {
-   unsigned int n = arr.size();
    std::string offset = std::to_string(_xlArr.size());
-   _xlArr.reserve(_xlArr.size() + n);
-   for (unsigned int i = 0; i < n; i++) {
-      _xlArr.push_back(arr[i]);
-   }
+   // No reserve() of the exact new size here: it would defeat the geometric growth of the vector, so that every call
+   // copies the whole array, which is quadratic in the number of calls for large models.
+   _xlArr.insert(_xlArr.end(), arr.begin(), arr.end());
    return "xlArr + " + offset;
-}
-
-CodegenContext::ScopeRAII::ScopeRAII(RooAbsArg const *arg, CodegenContext &ctx) : _ctx(ctx), _arg(arg)
-{
-   std::ostringstream os;
-   Option_t *opts = nullptr;
-   arg->printStream(os, _arg->defaultPrintContents(opts), _arg->defaultPrintStyle(opts));
-   _fn = os.str();
-   const std::string info = "// Begin -- " + _fn;
-   _ctx._indent++;
-   _ctx.addToCodeBody(_arg, info);
-}
-
-CodegenContext::ScopeRAII::~ScopeRAII()
-{
-   const std::string info = "// End -- " + _fn + "\n";
-   _ctx.addToCodeBody(_arg, info);
-   _ctx._indent--;
 }
 
 void CodegenContext::pushScope()
@@ -297,7 +318,7 @@ void CodegenContext::popScope()
 
 bool CodegenContext::isScopeIndependent(RooAbsArg const *in) const
 {
-   return !in->isReducerNode() && outputSize(in->namePtr()) == 1;
+   return !in->isReducerNode() && _dependsOnData.find(in) == _dependsOnData.end();
 }
 
 /// @brief Register a function that is only know to the interpreter to the context.
@@ -311,11 +332,11 @@ void CodegenContext::collectFunction(std::string const &name)
 /// @param returnExpr The string representation of what the squashed function should return, usually the head node.
 /// @return The name of the declared function.
 std::string
-CodegenContext::buildFunction(RooAbsArg const &arg, std::map<RooFit::Detail::DataKey, std::size_t> const &outputSizes)
+CodegenContext::buildFunction(RooAbsArg const &arg, std::unordered_set<RooFit::Detail::DataKey> const &dependsOnData)
 {
    CodegenContext ctx;
    ctx.pushScope(); // push our global scope.
-   ctx._nodeOutputSizes = outputSizes;
+   ctx._dependsOnData = dependsOnData;
    ctx._vecObsIndices = _vecObsIndices;
    // We only want to take over parameters and observables
    for (auto const &item : _nodeNames) {
@@ -325,12 +346,10 @@ CodegenContext::buildFunction(RooAbsArg const &arg, std::map<RooFit::Detail::Dat
    }
    ctx._xlArr = _xlArr;
    ctx._collectedFunctions = _collectedFunctions;
+   ctx._collectedCode = _collectedCode;
 
    static int iCodegen = 0;
    auto funcName = "roo_codegen_" + std::to_string(iCodegen++);
-
-   // Make sure the codegen implementations are known to the interpreter
-   gInterpreter->Declare("#include <RooFit/CodegenImpl.h>\n");
 
    ctx.pushScope();
    std::string funcBody = ctx.getResult(arg);
@@ -340,17 +359,14 @@ CodegenContext::buildFunction(RooAbsArg const &arg, std::map<RooFit::Detail::Dat
    // Declare the function
    std::stringstream bodyWithSigStrm;
    bodyWithSigStrm << "double " << funcName << "(double* params, double const* obs, double const* xlArr) {\n"
-                   << funcBody << "\n}";
+                   << "constexpr double inf = std::numeric_limits<double>::infinity();\n"
+                   << funcBody << "\n}\n\n";
    ctx._collectedFunctions.emplace_back(funcName);
-   if (!gInterpreter->Declare(bodyWithSigStrm.str().c_str())) {
-      std::stringstream errorMsg;
-      errorMsg << "Function " << funcName << " could not be compiled. See above for details.";
-      oocoutE(nullptr, InputArguments) << errorMsg.str() << std::endl;
-      throw std::runtime_error(errorMsg.str().c_str());
-   }
+   ctx._collectedCode += bodyWithSigStrm.str();
 
    _xlArr = ctx._xlArr;
    _collectedFunctions = ctx._collectedFunctions;
+   _collectedCode = ctx._collectedCode;
 
    return funcName;
 }
@@ -388,36 +404,52 @@ struct Caller_FUNC_NAME {
    gInterpreter->Declare(dispatcherCode.c_str());
 }
 
-void codegen(RooAbsArg &arg, CodegenContext &ctx)
+namespace {
+
+/// Get the overload of the function `funcName` for the class of the given
+/// argument, as resolved by the interpreter.
+template <class Func>
+Func getDispatchedFunc(std::string const &funcName, RooAbsArg const &arg)
 {
-   static bool codeDeclared = false;
-   if (!codeDeclared) {
-      declareDispatcherCode("codegenImpl");
-      codeDeclared = true;
+   // Cache the overload resolutions
+   static std::unordered_map<std::string, std::unordered_map<TClass *, Func>> dispatchMaps;
+
+   auto [entry, isNew] = dispatchMaps.try_emplace(funcName);
+   if (isNew) {
+      declareDispatcherCode(funcName);
    }
-
-   using Func = void (*)(RooAbsArg &, CodegenContext &);
-
-   Func func;
+   auto &dispatchMap = entry->second;
 
    TClass *tclass = arg.IsA();
-
-   // Cache the overload resolutions
-   static std::unordered_map<TClass *, Func> dispatchMap;
-
    auto found = dispatchMap.find(tclass);
-
    if (found != dispatchMap.end()) {
-      func = found->second;
-   } else {
-      // Can probably done with CppInterop in the future to avoid string manipulation.
-      std::stringstream cmd;
-      cmd << "&RooFit::Experimental::Caller_codegenImpl<" << tclass->GetName() << ">::call;";
-      func = reinterpret_cast<Func>(gInterpreter->ProcessLine(cmd.str().c_str()));
-      dispatchMap[tclass] = func;
+      return found->second;
    }
 
-   return func(arg, ctx);
+   // Can probably done with CppInterop in the future to avoid string manipulation.
+   std::stringstream cmd;
+   cmd << "&RooFit::Experimental::Caller_" << funcName << "<" << tclass->GetName() << ">::call;";
+   auto func = reinterpret_cast<Func>(gInterpreter->ProcessLine(cmd.str().c_str()));
+   dispatchMap[tclass] = func;
+   return func;
+}
+
+} // namespace
+
+void codegen(RooAbsArg &arg, CodegenContext &ctx)
+{
+   getDispatchedFunc<void (*)(RooAbsArg &, CodegenContext &)>("codegenImpl", arg)(arg, ctx);
+}
+
+std::string const &CodegenContext::getLogResult(RooAbsArg const &arg)
+{
+   auto found = _logNodeNames.find(arg.namePtr());
+   if (found != _logNodeNames.end())
+      return found->second;
+
+   using Func = std::string (*)(RooAbsArg &, CodegenContext &);
+   const std::string logValue = getDispatchedFunc<Func>("codegenLogImpl", arg)(const_cast<RooAbsArg &>(arg), *this);
+   return _logNodeNames[arg.namePtr()] = saveResult(&arg, logValue);
 }
 
 } // namespace Experimental

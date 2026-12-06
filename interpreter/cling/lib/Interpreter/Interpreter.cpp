@@ -14,9 +14,9 @@
 #endif
 #include "ClingUtils.h"
 
+#include "DeclCollector.h"
 #include "DynamicLookup.h"
 #include "EnterUserCodeRAII.h"
-#include "ExternalInterpreterSource.h"
 #include "ForwardDeclPrinter.h"
 #include "IncrementalExecutor.h"
 #include "IncrementalParser.h"
@@ -26,7 +26,6 @@
 #include "cling/Interpreter/AutoloadCallback.h"
 #include "cling/Interpreter/CIFactory.h"
 #include "cling/Interpreter/ClangInternalState.h"
-#include "cling/Interpreter/ClingCodeCompleteConsumer.h"
 #include "cling/Interpreter/CompilationOptions.h"
 #include "cling/Interpreter/DynamicExprInfo.h"
 #include "cling/Interpreter/DynamicLibraryManager.h"
@@ -41,6 +40,7 @@
 #include "cling/Utils/Output.h"
 #include "cling/Utils/SourceNormalization.h"
 
+#include "cling/Interpreter/CIFactory.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/Basic/SourceManager.h"
@@ -49,6 +49,7 @@
 #include "clang/Frontend/ASTConsumers.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/Utils.h"
+#include "clang/Interpreter/CodeCompletion.h"
 #include "clang/Lex/ExternalPreprocessorSource.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/HeaderSearchOptions.h"
@@ -186,11 +187,7 @@ namespace cling {
     return Opts.ShowVersion || Opts.Help;
   }
 
-  static void setupCallbacks(Interpreter& Interp,
-                             const Interpreter* parentInterp) {
-    // We need InterpreterCallbacks only if it is a parent Interpreter.
-    if (parentInterp) return;
-
+  static void setupCallbacks(Interpreter& Interp) {
     // Disable suggestions for ROOT
     bool showSuggestions =
         !llvm::StringRef(ClingStringify(CLING_VERSION)).starts_with("ROOT");
@@ -203,14 +200,13 @@ namespace cling {
   Interpreter::Interpreter(int argc, const char* const *argv,
                            const char* llvmdir /*= 0*/,
                            const ModuleFileExtensions& moduleExtensions,
-                           void *extraLibHandle, bool noRuntime,
-                           const Interpreter* parentInterp) :
+                           void *extraLibHandle, bool noRuntime) :
     m_Opts(argc, argv),
-    m_UniqueCounter(parentInterp ? parentInterp->m_UniqueCounter + 1 : 0),
+    m_UniqueCounter(0),
     m_PrintDebug(false), m_DynamicLookupDeclared(false),
     m_DynamicLookupEnabled(false), m_RawInputEnabled(false),
     m_RuntimeOptions{},
-    m_OptLevel(parentInterp ? parentInterp->m_OptLevel : -1) {
+    m_OptLevel(-1) {
 
     if (handleSimpleOptions(m_Opts))
       return;
@@ -288,7 +284,7 @@ namespace cling {
       // we can't setup the calls now because the clang PCH currently just
       // overwrites it in the Initialize method and we have no simple way to
       // initialize them earlier. We handle the non-modules case below.
-      setupCallbacks(*this, parentInterp);
+      setupCallbacks(*this);
     }
 
     if (m_Opts.CompilerOpts.CUDAHost && !isInSyntaxOnlyMode()) {
@@ -301,7 +297,7 @@ namespace cling {
 
     llvm::SmallVector<IncrementalParser::ParseResultTransaction, 2>
       IncrParserTransactions;
-    if (!m_IncrParser->Initialize(IncrParserTransactions, parentInterp)) {
+    if (!m_IncrParser->Initialize(IncrParserTransactions)) {
       // Initialization is not going well, but we still have to commit what
       // we've been given. Don't clear the DiagnosticsConsumer so the caller
       // can inspect any errors that have been generated.
@@ -318,7 +314,7 @@ namespace cling {
     // our callbacks without fearing that they get overwritten by clang code.
     // The modules setup is handled above.
     if (!usingCxxModules) {
-      setupCallbacks(*this, parentInterp);
+      setupCallbacks(*this);
     }
 
     Initialize(noRuntime || m_Opts.NoRuntime, isInSyntaxOnlyMode());
@@ -329,50 +325,16 @@ namespace cling {
     for (auto&& I: IncrParserTransactions)
       m_IncrParser->commitTransaction(I);
 
-    m_IncrParser->SetTransformers(parentInterp);
+    m_IncrParser->SetTransformers();
 
-    if (!TSCtx->getContext()) {
-      // Never true, but don't tell the compiler.
-      // Force symbols needed by runtime to be included in binaries.
-      // Prevents stripping the symbol due to dead-code optimization.
-      internal::symbol_requester();
-    }
-  }
-
-  ///\brief Constructor for the child Interpreter.
-  /// Passing the parent Interpreter as an argument.
-  ///
-  Interpreter::Interpreter(const Interpreter &parentInterpreter, int argc,
-                           const char* const *argv,
-                           const char* llvmdir /*= 0*/,
-                           const ModuleFileExtensions& moduleExtensions/*={}*/,
-                           void *ExtraLibHandle, bool noRuntime /*= true*/) :
-    Interpreter(argc, argv, llvmdir, moduleExtensions, ExtraLibHandle, noRuntime,
-                &parentInterpreter) {
-    // Do the "setup" of the connection between this interpreter and
-    // its parent interpreter.
-    if (CompilerInstance* CI = getCIOrNull()) {
-      // The "bridge" between the interpreters.
-      ExternalInterpreterSource *myExternalSource =
-        new ExternalInterpreterSource(&parentInterpreter, this);
-
-      llvm::IntrusiveRefCntPtr <ExternalASTSource>
-        astContextExternalSource(myExternalSource);
-
-      CI->getASTContext().setExternalSource(astContextExternalSource);
-
-      // Inform the Translation Unit Decl of I2 that it has to search somewhere
-      // else to find the declarations.
-      CI->getASTContext().getTranslationUnitDecl()->setHasExternalVisibleStorage(true);
-
-      // Give my IncrementalExecutor a pointer to the Incremental executor of the
-      // parent Interpreter.
-      m_Executor->registerExternalIncrementalExecutor(
-          *parentInterpreter.m_Executor);
-
-      if (auto C = parentInterpreter.m_IncrParser->getDiagnosticConsumer())
-        m_IncrParser->setDiagnosticConsumer(C, /*Own=*/false);
-    }
+    this->withLLVMContextDo([](llvm::LLVMContext* Ctx) {
+      if (!Ctx) {
+        // Never true, but don't tell the compiler.
+        // Force symbols needed by runtime to be included in binaries.
+        // Prevents stripping the symbol due to dead-code optimization.
+        internal::symbol_requester();
+      }
+    });
   }
 
   Interpreter::~Interpreter() {
@@ -426,11 +388,9 @@ namespace cling {
 
     // FIXME: gCling should be const so assignemnt is a compile time error.
     // Currently the name mangling is coming up wrong for the const version
-    // (on OS X at least, so probably Linux too) and the JIT thinks the symbol
-    // is undefined in a child Interpreter.  And speaking of children, should
-    // gCling actually be thisCling, so a child Interpreter can only access
-    // itself? One could use a macro (simillar to __dso_handle) to block
-    // assignemnt and get around the mangling issue.
+    // (on OS X at least, so probably Linux too). One could use a macro
+    // (simillar to __dso_handle) to block assignemnt and get around the
+    // mangling issue.
     const char* Linkage = LangOpts.CPlusPlus ? "extern \"C\"" : "";
     if (!NoRuntime) {
       if (LangOpts.CPlusPlus) {
@@ -455,8 +415,17 @@ namespace cling {
     const char* Attr = LangOpts.CPlusPlus ? " throw () " : "";
 #else
     const char* LinkageCxx = Linkage;
+#ifdef __FreeBSD__
+// atexit-like commands need 'throw()' specifier on FreeBSD 15
+#if __FreeBSD_cc_version >= 1500000
+    const char* Attr = " throw () ";
+#else
     const char* Attr = "";
 #endif
+#else
+    const char* Attr = "";
+#endif // __FreeBSD__
+#endif // __GLIBC__
 
 #if defined(__GLIBCXX__)
     const char* cxa_atexit_is_noexcept = LangOpts.CPlusPlus ? " noexcept" : "";
@@ -468,22 +437,21 @@ namespace cling {
     // #define __dso_handle is used to mitigate the following problems:
     //  1. Type of __dso_handle is void* making assignemnt to it legal
     //  2. Making it void* const in cling would mean possible type mismatch
-    //  3. Cannot override void* __dso_handle in child Interpreter
-    //  4. On Unix where the symbol actually exists, __dso_handle will be
+    //  3. On Unix where the symbol actually exists, __dso_handle will be
     //     linked into the code before the JIT can say otherwise, so:
     //      [cling] __dso_handle // codegened __dso_handle always printed
     //      [cling] __cxa_atexit(f, 0, __dso_handle) // seg-fault
-    //  5. Code that actually uses __dso_handle will fail as a declaration is
+    //  4. Code that actually uses __dso_handle will fail as a declaration is
     //     needed which is not possible with the macro.
-    //  6. Assuming 4 is sorted out in user code, calling __cxa_atexit through
+    //  5. Assuming 3 is sorted out in user code, calling __cxa_atexit through
     //     atexit below isn't linking to the __dso_handle symbol.
+
+    if (EmitDefinitions)
+      Strm << "#define __dso_handle ((void*)" << ThisP << ")\n";
 
     // Use __cxa_atexit to intercept all of the following routines
     Strm << Linkage << " int __cxa_atexit(void (*f)(void*), void*, void*) "
          << cxa_atexit_is_noexcept << ";\n";
-
-    if (EmitDefinitions)
-      Strm << "#define __dso_handle ((void*)" << ThisP << ")\n";
 
     // C atexit, std::atexit -- registered by GenericLLVMIRPlatformSupport
 
@@ -810,7 +778,7 @@ namespace cling {
     return Value;
   }
 
-  ///\brief Maybe transform the input line to implement cint command line
+  ///\brief Maybe transform the input line to implement Cling command line
   /// semantics (declarations are global) and compile to produce a module.
   ///
   Interpreter::CompilationResult
@@ -913,7 +881,7 @@ namespace cling {
     // Fix C++20 builds caused by commit:
     // llvm-project/commit/574ee1c02ef73b66c5957cf93888234b0471695f
     // We are loading clang modules here and not C++20 modules
-    auto Path = std::make_pair(II, ValidLoc);
+    auto Path = IdentifierLoc(ValidLoc, II);
     Module* Mod = getSema().getModuleLoader().loadModule(
         ValidLoc, Path, Module::AllVisible, /*IsInclusionDirective=*/false);
     bool success = Mod && !getSema()
@@ -973,8 +941,6 @@ namespace cling {
     size_t wrapPos = utils::getWrapPoint(wrapped, getCI()->getLangOpts());
     const std::string& Src = WrapInput(wrapped, wrapped, wrapPos);
 
-    CO.CodeCompletionOffset = offset + wrapPos;
-
     StateDebuggerRAII stateDebugger(this);
 
     // This triggers the FileEntry to be created and the completion
@@ -1017,7 +983,6 @@ namespace cling {
   Interpreter::codeComplete(const std::string& line, size_t& cursor,
                             std::vector<std::string>& completions) const {
 
-    const char * const argV = "cling";
     std::string resourceDir = this->getCI()->getHeaderSearchOpts().ResourceDir;
     // Remove the extra 3 directory names "/lib/clang/3.9.0"
     StringRef parentResourceDir = llvm::sys::path::parent_path(
@@ -1025,44 +990,17 @@ namespace cling {
                                   llvm::sys::path::parent_path(resourceDir)));
     std::string llvmDir = parentResourceDir.str();
 
-    Interpreter childInterpreter(*this, 1, &argV, llvmDir.c_str());
-    if (!childInterpreter.isValid())
-      return kFailure;
+    // arguments for constructing CI
+    const ModuleFileExtensions& moduleExtensions = {};
 
-    auto childCI = childInterpreter.getCI();
-    clang::Sema &childSemaRef = childCI->getSema();
+    auto InterpCI = std::unique_ptr<clang::CompilerInstance>(
+        CIFactory::createCI("\n", getOptions(), llvmDir.c_str(), std::nullopt,
+                            moduleExtensions,
+                            /*AutoComplete=*/true));
 
-    // Create the CodeCompleteConsumer with InterpreterCallbacks
-    // from the parent interpreter and set the consumer for the child
-    // interpreter.
-    ClingCodeCompleteConsumer* consumer = new ClingCodeCompleteConsumer(
-                getCI()->getFrontendOpts().CodeCompleteOpts, completions);
-    // Child interpreter CI will own consumer!
-    childCI->setCodeCompletionConsumer(consumer);
-    childSemaRef.CodeCompleter = consumer;
-
-    // Ignore diagnostics when we tab complete.
-    // This is because we get redefinition errors due to the import of the decls.
-    clang::IgnoringDiagConsumer* ignoringDiagConsumer =
-                                            new clang::IgnoringDiagConsumer();
-    childSemaRef.getDiagnostics().setClient(ignoringDiagConsumer, true);
-    DiagnosticsEngine& parentDiagnostics = this->getCI()->getSema().getDiagnostics();
-
-    std::unique_ptr<DiagnosticConsumer> ownerDiagConsumer =
-                                                parentDiagnostics.takeClient();
-    auto clientDiagConsumer = parentDiagnostics.getClient();
-    parentDiagnostics.setClient(ignoringDiagConsumer, /*owns*/ false);
-
-    // The child will desirialize decls from *this. We need a transaction RAII.
-    PushTransactionRAII RAII(this);
-
-    // Triger the code completion.
-    childInterpreter.CodeCompleteInternal(line, cursor);
-
-    // Restore the original diagnostics client for parent interpreter.
-    parentDiagnostics.setClient(clientDiagConsumer,
-                                ownerDiagConsumer.release() != nullptr);
-    parentDiagnostics.Reset(/*soft=*/true);
+    auto CC = clang::ReplCodeCompleter();
+    CC.codeComplete(InterpCI.get(), line, 1U, cursor + 1, this->getCI(),
+                    completions);
 
     return kSuccess;
   }
@@ -1342,7 +1280,7 @@ namespace cling {
     largestream code;
     code << "extern \"C\" void " << funcname.str() << "(void* obj){(("
          << utils::TypeName::GetFullyQualifiedName(
-                clang::QualType(RD->getTypeForDecl(), 0), RD->getASTContext())
+                RD->getASTContext().getCanonicalTagType(RD), RD->getASTContext())
          << "*)obj)->~" << RD->getNameAsString() << "();}";
 
     // ifUniq = false: we know it's unique, no need to check.

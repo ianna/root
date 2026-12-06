@@ -17,7 +17,6 @@
 #include "RooSetProxy.h"
 #include "RooAbsReal.h"
 #include "RooHistPdf.h"
-#include "TVirtualFFT.h"
 
 class RooRealVar;
 
@@ -31,7 +30,7 @@ public:
   RooFFTConvPdf(const char *name, const char *title, RooRealVar& convVar, RooAbsPdf& pdf1, RooAbsPdf& pdf2, Int_t ipOrder=2);
   RooFFTConvPdf(const char *name, const char *title, RooAbsReal& pdfConvVar, RooRealVar& convVar, RooAbsPdf& pdf1, RooAbsPdf& pdf2, Int_t ipOrder=2);
   RooFFTConvPdf(const RooFFTConvPdf& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooFFTConvPdf(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooFFTConvPdf(*this,newname); }
   ~RooFFTConvPdf() override ;
 
   void setShift(double val1, double val2) { _shift1 = val1 ; _shift2 = val2 ; }
@@ -61,8 +60,15 @@ public:
   Int_t getMaxVal(const RooArgSet& vars) const override { return _pdf1.arg().getMaxVal(vars) ; }
   double maxVal(Int_t code) const override { return _pdf1.arg().maxVal(code) ; }
 
+  RooAbsReal const &getConvVar() const { return *_x; }
 
-protected:
+  RooAbsReal const &getPdf1() const { return *_pdf1; }
+
+  RooAbsReal const &getPdf2() const { return *_pdf2; }
+
+  RooAbsReal const *getPdfConvVar() const { return dynamic_cast<RooAbsReal *>(_xprime.absArg()); }
+
+  protected:
 
   RooRealProxy _x ;      ///< Convolution observable
   RooRealProxy _xprime ; ///< Input function representing value of convolution observable
@@ -72,7 +78,7 @@ protected:
 
   void calcParams() ;
 
-  std::vector<double>  scanPdf(RooRealVar& obs, RooAbsPdf& pdf, const RooDataHist& hist, const RooArgSet& slicePos, Int_t& N, Int_t& N2, Int_t& zeroBin, double shift) const ;
+  std::vector<double>  scanPdf(RooRealVar& obs, RooAbsPdf& pdf, double normVal, const RooDataHist& hist, const RooArgSet& slicePos, Int_t& N, Int_t& N2, Int_t& zeroBin, double shift) const ;
 
   class FFTCacheElem : public PdfCacheElem {
   public:
@@ -80,12 +86,11 @@ protected:
 
     RooArgList containedArgs(Action) override ;
 
-    std::unique_ptr<TVirtualFFT> fftr2c1;
-    std::unique_ptr<TVirtualFFT> fftr2c2;
-    std::unique_ptr<TVirtualFFT> fftc2r;
-
     std::unique_ptr<RooAbsPdf> pdf1Clone;
     std::unique_ptr<RooAbsPdf> pdf2Clone;
+
+    double normVal1 = 0.0;
+    double normVal2 = 0.0;
 
     std::unique_ptr<RooAbsBinning> histBinning;
     std::unique_ptr<RooAbsBinning> scanBinning;
@@ -99,17 +104,17 @@ protected:
   RooFit::OwningPtr<RooArgSet> actualParameters(const RooArgSet& nset) const override ;
   RooAbsArg& pdfObservable(RooAbsArg& histObservable) const override ;
   void fillCacheObject(PdfCacheElem& cache) const override ;
-  void fillCacheSlice(FFTCacheElem& cache, const RooArgSet& slicePosition) const ;
+  void fillCacheSlice(FFTCacheElem &aux, const RooArgSet &slicePosition) const;
 
   PdfCacheElem* createCache(const RooArgSet* nset) const override ;
   TString histNameSuffix() const override ;
 
-  // mutable std::map<const RooHistPdf*,CacheAuxInfo*> _cacheAuxInfo ; //! Auxiliary Cache information (do not persist)
-  double _bufFrac ; // Sampling buffer size as fraction of domain size
-  BufStrat _bufStrat ; // Strategy to fill the buffer
+  // mutable std::map<const RooHistPdf*,CacheAuxInfo*> _cacheAuxInfo ; ///<! Auxiliary Cache information (do not persist)
+  double _bufFrac = 0.0;       // Sampling buffer size as fraction of domain size
+  BufStrat _bufStrat = Extend; // Strategy to fill the buffer
 
-  double  _shift1 ;
-  double  _shift2 ;
+  double _shift1 = 0.0;
+  double _shift2 = 0.0;
 
   RooAbsGenContext* genContext(const RooArgSet &vars, const RooDataSet *prototype=nullptr,
                                        const RooArgSet* auxProto=nullptr, bool verbose= false) const override ;

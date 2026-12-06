@@ -43,10 +43,18 @@ sap.ui.define([
          // console.log('MORE DATA', EVE.$eve7tmp);
          // console.log('COMPONENT DATA', Component.getOwnerComponentFor(this.getView()).getComponentData());
 
-         this.setupManagerAndViewType(Component.getOwnerComponentFor(this.getView()).getComponentData(),
-            args.viewName, EVE.$eve7tmp);
-         this.mgr.controllers[0].setToolbarExpandedAction(this);
+         // Main's switchSingle() passes the manager in EVE.$eve7tmp. Without it
+         // (browser forward to an expanded view) take it from the main page.
+         let moredata = EVE.$eve7tmp || EveManager.FindMainPageViewer(this.getView(), args.viewName);
          delete EVE.$eve7tmp;
+
+         this.setupManagerAndViewType(Component.getOwnerComponentFor(this.getView()).getComponentData(),
+            args.viewName, moredata);
+
+         // A view opened directly by URL has no main page: it is standalone,
+         // with its own manager, and nothing to go back to.
+         if (moredata)
+            this.mgr.controllers[0].setToolbarExpandedAction(this);
 
          this.checkViewReady();
       },
@@ -140,19 +148,16 @@ sap.ui.define([
       {
          if (!this.mgr || !this._render_html || !this.eveViewerId || this.viewer_class) return;
 
-         this.viewer_class = this.mgr.handle.getUserArgs("GLViewer");
-         if ((this.viewer_class != "JSRoot") && (this.viewer_class != "Three") && (this.viewer_class != "RCore"))
-            this.viewer_class = "Three";
+         // RenderCore is the only backend. viewer_class also marks the viewer
+         // as requested.
+         this.viewer_class = "RCore";
 
          this.htimeout = this.mgr.handle.getUserArgs("HTimeout");
          if (this.htimeout === undefined) this.htimeout = 250;
 
-         // when "Reset" - reset camera position
-         this.dblclick_action = this.mgr.handle.getUserArgs("DblClick");
-
-         sap.ui.require(['rootui5/eve7/lib/GlViewer' + this.viewer_class],
-               function(GlViewer) {
-                  this.viewer = new GlViewer(this.viewer_class);
+         sap.ui.require(['rootui5/eve7/lib/GlViewerRCore'],
+               function(GlViewerRCore) {
+                  this.viewer = new GlViewerRCore(this.viewer_class);
                   this.viewer.init(this);
                }.bind(this));
       },
@@ -164,7 +169,7 @@ sap.ui.define([
       },
 
       //==============================================================================
-      // Common functions between THREE and GeoPainter
+      // Scene containers and viewer callbacks
       //==============================================================================
 
       /** returns container for 3d objects */
@@ -223,11 +228,6 @@ sap.ui.define([
       /// invoked from ResizeHandler
       onResize: function(event)
       {
-         // TODO: should be specified somehow in XML file
-         if (this.viewer_class != "RCore") {
-            this.getView().$().css("overflow", "hidden").css("width", "100%").css("height", "100%");
-         }
-
          if (this.resize_tmout) clearTimeout(this.resize_tmout);
 
          // MT 2020/09/09: On Chrome, delay up to 200ms gets executed immediately.
@@ -251,8 +251,16 @@ sap.ui.define([
       },
 
       isEveCameraPerspective: function() {
+         // get camera type from standalone REveCamera element
          let vo = this.mgr.GetElement(this.eveViewerId);
-         return vo.CameraType.startsWith("PerspXOZ");
+         let camera = this.mgr.GetElement(vo.fCameraId);
+         if (camera && camera.fType !== undefined) {
+            // REveCamera::ECameraType: 0-2 are Perspective, 3-8 are Orthographic
+            return camera.fType < 3;
+         }
+         
+         console.warn("GL.controller.isEveCameraPerspective: no camera info found, defaulting to perspective");
+         return true;
       },
 
       switchSingle: function()

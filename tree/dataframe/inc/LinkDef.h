@@ -38,7 +38,6 @@
 #pragma link C++ class ROOT::Internal::RDF::RIgnoreErrorLevelRAII-;
 #pragma link C++ class ROOT::Internal::RDF::BufferedFillHelper-;
 #pragma link C++ class ROOT::RDF::RTrivialDS-;
-#pragma link C++ class ROOT::Internal::RDF::RRootDS-;
 #pragma link C++ class ROOT::RDF::RCsvDS-;
 #pragma link C++ class ROOT::Internal::RDF::MeanHelper-;
 #pragma link C++ class ROOT::Internal::RDF::RColumnRegister-;
@@ -54,6 +53,7 @@
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<TH2D>+;
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<TH3D>+;
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<THnD>+;
+#pragma link C++ class ROOT::Detail::RDF::RMergeableValue<THnSparseD>+;
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<TGraph>+;
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<TGraphAsymmErrors>+;
 #pragma link C++ class ROOT::Detail::RDF::RMergeableValue<TStatistic>+;
@@ -63,6 +63,7 @@
 #pragma link C++ class TNotifyLink<ROOT::Internal::RDF::RNewSampleFlag>;
 #pragma link C++ class ROOT::RDF::RCutFlowReport;
 #pragma link C++ class ROOT::RDF::TCutInfo;
+#pragma link C++ class ROOT::Detail::RDF::RMergeableValue<ROOT::RDF::RCutFlowReport>+;
 
 #endif
 

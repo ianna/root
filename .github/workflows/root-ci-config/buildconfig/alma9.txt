@@ -1,5 +1,5 @@
-builtin_nlohmannjson=ON
+builtin_civetweb=ON
 builtin_vdt=ON
-ccache=ON
-pythia8=OFF
-tmva-sofie=ON
+davix=OFF
+pythia8=ON
+use_gsl_cblas=ON

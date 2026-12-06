@@ -44,7 +44,6 @@ call HypoTestInverter::UseCLs().
 #include "RooStats/ToyMCSampler.h"
 #include "RooStats/HypoTestPlot.h"
 #include "RooStats/HypoTestInverterPlot.h"
-#include "RooStats/HybridResult.h"
 
 #include "RooAbsData.h"
 #include "RooRealVar.h"
@@ -416,9 +415,9 @@ TestStatistic * HypoTestInverter::GetTestStatistic( ) const
 {
    if(fCalculator0 &&  fCalculator0->GetTestStatSampler()){
       return fCalculator0->GetTestStatSampler()->GetTestStatistic();
-   }
-   else
+   } else {
       return nullptr;
+   }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -429,8 +428,9 @@ bool HypoTestInverter::SetTestStatistic(TestStatistic& stat)
    if(fCalculator0 &&  fCalculator0->GetTestStatSampler()){
       fCalculator0->GetTestStatSampler()->SetTestStatistic(&stat);
       return true;
+   } else {
+      return false;
    }
-   else return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -560,7 +560,7 @@ HypoTestResult * HypoTestInverter::Eval(HypoTestCalculatorGeneric &hc, bool adap
       hcResult->Append(more.get());
       clsMid    = (fUseCLs ? hcResult->CLs()      : hcResult->CLsplusb());
       clsMidErr = (fUseCLs ? hcResult->CLsError() : hcResult->CLsplusbError());
-      if (fVerbose) std::cout << (fUseCLs ? "\tCLs = " : "\tCLsplusb = ") << clsMid << " +/- " << clsMidErr << std::endl;
+      if (fVerbose) oocoutP(nullptr,Eval) << (fUseCLs ? "\tCLs = " : "\tCLsplusb = ") << clsMid << " +/- " << clsMidErr << std::endl;
    }
 
    }
@@ -793,7 +793,7 @@ bool HypoTestInverter::RunLimit(double &limit, double &limitErr, double absAccur
 
   fLimitPlot = std::make_unique<TGraphErrors>();
 
-  if (fVerbose > 0) std::cout << "Search for upper limit to the limit" << std::endl;
+  if (fVerbose > 0) oocoutI(nullptr,Eval) << "Search for upper limit to the limit" << std::endl;
   for (int tries = 0; tries < 6; ++tries) {
      if (! RunOnePoint(rMax) ) {
         oocoutE(nullptr,Eval) << "HypoTestInverter::RunLimit - Hypotest failed at upper limit of scan range: " << rMax << std::endl;
@@ -891,7 +891,7 @@ bool HypoTestInverter::RunLimit(double &limit, double &limitErr, double absAccur
      clsMid = std::make_pair( fResults->GetLastYValue(), fResults->GetLastYError() );
 
      if (clsMid.second == -1) {
-        std::cerr << "Hypotest failed" << std::endl;
+        oocoutE(nullptr,Eval) << "Hypotest failed" << std::endl;
         return false;
      }
 
@@ -903,7 +903,7 @@ bool HypoTestInverter::RunLimit(double &limit, double &limitErr, double absAccur
          rMin = limit; clsMin = clsMid;
        }
      } else {
-       if (fVerbose > 0) std::cout << "Trying to move the interval edges closer" << std::endl;
+       if (fVerbose > 0) oocoutI(nullptr,Eval) << "Trying to move the interval edges closer" << std::endl;
        double rMinBound = rMin;
        double rMaxBound = rMax;
        // try to reduce the size of the interval
@@ -935,7 +935,7 @@ bool HypoTestInverter::RunLimit(double &limit, double &limitErr, double absAccur
   if (!done) { // didn't reach accuracy with scan, now do fit
       if (fVerbose) {
          oocoutI(nullptr,Eval) << "HypoTestInverter::RunLimit - Before fit   --- \n";
-         std::cout << "Limit: " << r->GetName() << " < " << limit << " +/- " << limitErr << " [" << rMin << ", " << rMax << "]\n";
+         oocoutI(nullptr,Eval) << "Limit: " << r->GetName() << " < " << limit << " +/- " << limitErr << " [" << rMin << ", " << rMax << "]\n";
       }
 
       expoFit.FixParameter(0,clsTarget);
@@ -1094,15 +1094,15 @@ SamplingDistribution * HypoTestInverter::RebuildDistributions(bool isUpper, int 
    if (!sbModel->GetParametersOfInterest()) return nullptr;
    paramPoint.add(*sbModel->GetParametersOfInterest());
 
-   const RooArgSet * poibkg = bModel->GetSnapshot();
+   std::unique_ptr<const RooArgSet> poibkg{bModel->GetSnapshot()};
    if (!poibkg) {
       oocoutW(nullptr,InputArguments) << "HypoTestInverter::RebuildDistribution - background snapshot not existing"
                                           << " assume is for POI = 0" << std::endl;
       fScannedVariable->setVal(0);
       paramPoint.assign(RooArgSet(*fScannedVariable));
-   }
-   else
+   } else {
       paramPoint.assign(*poibkg);
+   }
    // generate data at bkg parameter point
 
    ToyMCSampler * toymcSampler = dynamic_cast<ToyMCSampler *>(fCalculator0->GetTestStatSampler() );
@@ -1204,8 +1204,8 @@ SamplingDistribution * HypoTestInverter::RebuildDistributions(bool isUpper, int 
                                        << nToys << std::endl;
 
 
-      std::cout << "\n\nshnapshot of s+b model \n";
-      sbModel->GetSnapshot()->Print("v");
+      oocoutI(nullptr,Eval) << "\n\nsnapshot of s+b model \n";
+      std::unique_ptr<const RooArgSet>{sbModel->GetSnapshot()}->Print("v");
 
       // reset parameters to initial values to be sure in case they are not reset
       if (itoy> 0) {
@@ -1226,8 +1226,7 @@ SamplingDistribution * HypoTestInverter::RebuildDistributions(bool isUpper, int 
          RooArgList  genObs(*bkgdata->get(0));
          RooStats::PrintListContent(genObs, oocoutP(nullptr,Generation) );
          nObs = 0;
-         for (std::size_t i = 0; i < genObs.size(); ++i) {
-            RooRealVar * x = dynamic_cast<RooRealVar*>(&genObs[i]);
+         for (auto *x : dynamic_range_cast<RooRealVar*>(genObs)) {
             if (x) nObs += x->getVal();
          }
       }
@@ -1238,7 +1237,8 @@ SamplingDistribution * HypoTestInverter::RebuildDistributions(bool isUpper, int 
       inverter.SetData(*bkgdata);
 
       // print global observables
-      auto gobs = bModel->GetPdf()->getVariables()->selectCommon(* sbModel->GetGlobalObservables() );
+      std::unique_ptr<RooArgSet> bModelVars{bModel->GetPdf()->getVariables()};
+      std::unique_ptr<RooAbsCollection> gobs{bModelVars->selectCommon(*sbModel->GetGlobalObservables())};
       gobs->Print("v");
 
       HypoTestInverterResult * r  = inverter.GetInterval();
@@ -1251,7 +1251,7 @@ SamplingDistribution * HypoTestInverter::RebuildDistributions(bool isUpper, int 
       hL->Fill(r->LowerLimit() );
 
 
-      std::cout << "The computed upper limit for toy #" << itoy << " is " << value << std::endl;
+      oocoutI(nullptr,Eval) << "The computed upper limit for toy #" << itoy << " is " << value << std::endl;
 
       // write every 10 toys
       if (itoy%10 == 0 || itoy == nToys-1) {

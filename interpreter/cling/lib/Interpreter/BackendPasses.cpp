@@ -20,8 +20,8 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Passes/PassPlugin.h"
 #include "llvm/Passes/StandardInstrumentations.h"
+#include "llvm/Plugins/PassPlugin.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/IPO.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
@@ -35,6 +35,10 @@
 #include "clang/Basic/CodeGenOptions.h"
 
 #include <optional>
+
+#ifdef CLING_WITH_ADAPTIVECPP
+llvm::PassPluginLibraryInfo getAdaptiveCppPluginInfo();
+#endif
 
 using namespace cling;
 using namespace clang;
@@ -510,6 +514,10 @@ void BackendPasses::CreatePasses(int OptLevel, llvm::ModulePassManager& MPM,
   PipelineTuningOptions PTO;
   std::optional<PGOOptions> PGOOpt;
   PassBuilder PB(&m_TM, PTO, PGOOpt, &PIC);
+
+#ifdef CLING_WITH_ADAPTIVECPP
+  getAdaptiveCppPluginInfo().RegisterPassBuilderCallbacks(PB);
+#endif
 
   // Attempt to load pass plugins and register their callbacks with PB.
   for (auto& PluginFN : m_CGOpts.PassPlugins) {

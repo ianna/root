@@ -35,20 +35,19 @@
 #include "TVirtualMutex.h"
 #include "ThreadLocalStorage.h"
 #include "TObjArray.h"
-#include "snprintf.h"
 #include "strlcpy.h"
+
+#include <cstdio>
 #include <iostream>
 #include <fstream>
 #include <map>
 #include <algorithm>
 #include <atomic>
 
-//#define G__OLDEXPAND
-
 #include <unistd.h>
-#include <stdlib.h>
+#include <cstdlib>
 #include <sys/types.h>
-#if defined(R__SUN) || defined(R__AIX) || \
+#if defined(R__SUN) || \
     defined(R__LINUX) || defined(R__SOLARIS) || \
     defined(R__FBSD) || defined(R__OBSD) || \
     defined(R__MACOSX) || defined(R__HURD)
@@ -62,12 +61,12 @@
 #if defined(ULTRIX) || defined(R__SUN)
 #   include <sgtty.h>
 #endif
-#if defined(R__AIX) || defined(R__LINUX) || \
+#if defined(R__LINUX) || \
     defined(R__FBSD) || defined(R__OBSD) || \
     defined(R__LYNXOS) || defined(R__MACOSX) || defined(R__HURD)
 #   include <sys/ioctl.h>
 #endif
-#if defined(R__AIX) || defined(R__SOLARIS)
+#if defined(R__SOLARIS)
 #   include <sys/select.h>
 #endif
 #if defined(R__MACOSX)
@@ -94,31 +93,21 @@
 #include <utime.h>
 #include <syslog.h>
 #include <sys/stat.h>
-#include <setjmp.h>
-#include <signal.h>
+#include <csetjmp>
+#include <csignal>
 #include <sys/param.h>
 #include <pwd.h>
 #include <grp.h>
-#include <errno.h>
+#include <cerrno>
 #include <sys/resource.h>
 #include <sys/wait.h>
-#include <time.h>
+#include <ctime>
 #include <sys/time.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#if defined(R__AIX)
-#   define _XOPEN_EXTENDED_SOURCE
-#   include <arpa/inet.h>
-#   undef _XOPEN_EXTENDED_SOURCE
-#   if !defined(_AIX41) && !defined(_AIX43)
-    // AIX 3.2 doesn't have it
-#   define HASNOT_INETATON
-#   endif
-#else
-#   include <arpa/inet.h>
-#endif
+#include <arpa/inet.h>
 #include <sys/un.h>
 #include <netdb.h>
 #include <fcntl.h>
@@ -149,7 +138,7 @@
 #   endif
 #endif
 
-#if defined(R__AIX) || defined(R__FBSD) || \
+#if defined(R__FBSD) || \
     defined(R__OBSD) || defined(R__LYNXOS) || \
     (defined(R__MACOSX) && !defined(MAC_OS_X_VERSION_10_5))
 #   define UTMP_NO_ADDR
@@ -218,7 +207,7 @@ extern "C" {
 
 // FPE handling includes
 #if (defined(R__LINUX) && !defined(R__WINGCC))
-#include <fenv.h>
+#include <cfenv>
 #include <sys/prctl.h>    // for prctl() function used in StackTrace()
 #endif
 
@@ -229,11 +218,11 @@ extern "C" {
 #if defined(R__MACOSX) && !defined(__SSE2__) && !defined(__xlC__) && \
    !defined(__i386__) && !defined(__x86_64__) && !defined(__arm__) && \
    !defined(__arm64__)
-#include <fenv.h>
-#include <signal.h>
+#include <cfenv>
+#include <csignal>
 #include <ucontext.h>
-#include <stdlib.h>
-#include <stdio.h>
+#include <cstdlib>
+#include <cstdio>
 #include <mach/thread_status.h>
 
 #define fegetenvd(x) asm volatile("mffs %0" : "=f" (x));
@@ -251,7 +240,7 @@ enum {
 
 #if defined(R__MACOSX) && !defined(__SSE2__) && \
     (defined(__i386__) || defined(__x86_64__) || defined(__arm__) || defined(__arm64__))
-#include <fenv.h>
+#include <cfenv>
 #endif
 // End FPE handling includes
 
@@ -568,7 +557,6 @@ static void DylibAdded(const struct mach_header *mh, intptr_t /* vmaddr_slide */
 }
 #endif
 
-ClassImp(TUnixSystem);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -704,7 +692,7 @@ void TUnixSystem::SetDisplay()
          }
       }
 #ifndef R__HAS_COCOA
-      if (!gROOT->IsBatch() && !getenv("DISPLAY")) {
+      if (!gROOT->IsBatch() && !std::getenv("DISPLAY")) {
          Error("SetDisplay", "Can't figure out DISPLAY, set it manually\n"
             "In case you run a remote ssh session, restart your ssh session with:\n"
             "=========>  ssh -Y");
@@ -722,37 +710,13 @@ const char *TUnixSystem::GetError()
    if (err == 0 && GetLastErrorString() != "")
       return GetLastErrorString();
 
-#if defined(R__SOLARIS) || defined (R__LINUX) || defined(R__AIX) || \
+#if defined(R__SOLARIS) || defined (R__LINUX) || \
     defined(R__FBSD) || defined(R__OBSD) || defined(R__HURD)
    return strerror(err);
 #else
    if (err < 0 || err >= sys_nerr)
       return Form("errno out of range %d", err);
    return sys_errlist[err];
-#endif
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Return cryptographic random number
-/// Fill provided buffer with random values
-/// Returns number of bytes written to buffer or -1 in case of error
-
-Int_t TUnixSystem::GetCryptoRandom(void *buf, Int_t len)
-{
-#if defined(R__ARC4_STDLIB) || defined(R__ARC4_BSDLIB)
-   arc4random_buf(buf, len);
-   return len;
-#elif defined(R__GETRANDOM_CLIB)
-   return getrandom(buf, len, GRND_NONBLOCK);
-#elif defined(R__USE_URANDOM)
-   std::ifstream urandom{"/dev/urandom"};
-   if (!urandom)
-      return -1;
-   urandom.read(reinterpret_cast<char *>(buf), len);
-   return len;
-#else
-#error "Reliable cryptographic random function not defined"
-   return -1;
 #endif
 }
 
@@ -788,11 +752,11 @@ void TUnixSystem::AddFileHandler(TFileHandler *h)
       int fd = h->GetFd();
       if (h->HasReadInterest()) {
          fReadmask->Set(fd);
-         fMaxrfd = TMath::Max(fMaxrfd, fd);
+         fMaxrfd = std::max(fMaxrfd, fd);
       }
       if (h->HasWriteInterest()) {
          fWritemask->Set(fd);
-         fMaxwfd = TMath::Max(fMaxwfd, fd);
+         fMaxwfd = std::max(fMaxwfd, fd);
       }
    }
 }
@@ -819,11 +783,11 @@ TFileHandler *TUnixSystem::RemoveFileHandler(TFileHandler *h)
          int fd = th->GetFd();
          if (th->HasReadInterest()) {
             fReadmask->Set(fd);
-            fMaxrfd = TMath::Max(fMaxrfd, fd);
+            fMaxrfd = std::max(fMaxrfd, fd);
          }
          if (th->HasWriteInterest()) {
             fWritemask->Set(fd);
-            fMaxwfd = TMath::Max(fMaxwfd, fd);
+            fMaxwfd = std::max(fMaxwfd, fd);
          }
       }
    }
@@ -1145,7 +1109,7 @@ void TUnixSystem::DispatchOneEvent(Bool_t pendingOnly)
       *fReadready  = *fReadmask;
       *fWriteready = *fWritemask;
 
-      int mxfd = TMath::Max(fMaxrfd, fMaxwfd);
+      int mxfd = std::max(fMaxrfd, fMaxwfd);
       mxfd++;
 
       // if nothing to select (socket or timer) return
@@ -1212,11 +1176,11 @@ Int_t TUnixSystem::Select(TList *act, Long_t to)
       if (fd > -1) {
          if (h->HasReadInterest()) {
             rd.Set(fd);
-            mxfd = TMath::Max(mxfd, fd);
+            mxfd = std::max(mxfd, fd);
          }
          if (h->HasWriteInterest()) {
             wr.Set(fd);
-            mxfd = TMath::Max(mxfd, fd);
+            mxfd = std::max(mxfd, fd);
          }
          h->ResetReadyMask();
       }
@@ -1522,13 +1486,11 @@ const char *TUnixSystem::TempDirectory() const
 
 FILE *TUnixSystem::TempFileName(TString &base, const char *dir, const char *suffix)
 {
-   char *b = ConcatFileName(dir ? dir : TempDirectory(), base);
-   base = b;
+   PrependPathName(dir ? dir : TempDirectory(), base);
    base += "XXXXXX";
    const bool hasSuffix = suffix && *suffix;
    if (hasSuffix)
       base.Append(suffix);
-   delete [] b;
 
    char *arg = StrDup(base);
    int fd = hasSuffix ? mkstemps(arg, strlen(suffix)) : mkstemp(arg);
@@ -1694,11 +1656,7 @@ int TUnixSystem::Link(const char *from, const char *to)
 
 int TUnixSystem::Symlink(const char *from, const char *to)
 {
-#if defined(R__AIX)
-   return ::symlink((char*)from, (char*)to);
-#else
    return ::symlink(from, to);
-#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1730,15 +1688,9 @@ int TUnixSystem::Unlink(const char *name)
 
 // expand the metacharacters as in the shell
 
-const char
-#ifdef G__OLDEXPAND
-   kShellEscape     = '\\',
-   *kShellStuff     = "(){}<>\"'",
-#endif
-   *kShellMeta      = "~*[]{}?$";
+const char *kShellMeta = "~*[]{}?$";
 
 
-#ifndef G__OLDEXPAND
 ////////////////////////////////////////////////////////////////////////////////
 /// Expand a pathname getting rid of special shell characters like ~.$, etc.
 /// For Unix/Win32 compatibility use $(XXX) instead of $XXX when using
@@ -1768,108 +1720,7 @@ expand:
 
    return ExpandFileName(path);
 }
-#endif
 
-#ifdef G__OLDEXPAND
-////////////////////////////////////////////////////////////////////////////////
-/// Expand a pathname getting rid of special shell characters like ~.$, etc.
-/// For Unix/Win32 compatibility use $(XXX) instead of $XXX when using
-/// environment variables in a pathname. If compatibility is not an issue
-/// you can use on Unix directly $XXX. Returns kFALSE in case of success
-/// or kTRUE in case of error.
-
-Bool_t TUnixSystem::ExpandPathName(TString &patbuf0)
-{
-   const char *patbuf = (const char *)patbuf0;
-   const char *hd, *p;
-   //   char   cmd[kMAXPATHLEN],
-   char stuffedPat[kMAXPATHLEN], name[70];
-   char  *q;
-   FILE  *pf;
-   int    ch;
-
-   // skip leading blanks
-   while (*patbuf == ' ')
-      patbuf++;
-
-   // any shell meta characters ?
-   for (p = patbuf; *p; p++)
-      if (strchr(kShellMeta, *p))
-         goto needshell;
-
-   return kFALSE;
-
-needshell:
-   // replace $(XXX) by $XXX
-   patbuf0.ReplaceAll("$(","$");
-   patbuf0.ReplaceAll(")","");
-
-   // escape shell quote characters
-   EscChar(patbuf, stuffedPat, sizeof(stuffedPat), (char*)kShellStuff, kShellEscape);
-
-   TString cmd("echo ");
-
-   // emulate csh -> popen executes sh
-   if (stuffedPat[0] == '~') {
-      if (stuffedPat[1] != '\0' && stuffedPat[1] != '/') {
-         // extract user name
-         for (p = &stuffedPat[1], q = name; *p && *p !='/';)
-            *q++ = *p++;
-         *q = '\0';
-         hd = UnixHomedirectory(name);
-         if (!hd)
-            cmd += stuffedPat;
-         else {
-            cmd += hd;
-            cmd += p;
-         }
-      } else {
-         hd = UnixHomedirectory(nullptr);
-         if (!hd) {
-            GetLastErrorString() = GetError();
-            return kTRUE;
-         }
-         cmd += hd;
-         cmd += &stuffedPat[1];
-      }
-   } else
-      cmd += stuffedPat;
-
-   if ((pf = ::popen(cmd.Data(), "r")) == 0) {
-      GetLastErrorString() = GetError();
-      return kTRUE;
-   }
-
-   // read first argument
-   patbuf0 = "";
-   int cnt = 0;
-#if defined(R__AIX)
-again:
-#endif
-   for (ch = fgetc(pf); ch != EOF && ch != ' ' && ch != '\n'; ch = fgetc(pf)) {
-      patbuf0.Append(ch);
-      cnt++;
-   }
-#if defined(R__AIX)
-   // Work around bug timing problem due to delay in forking a large program
-   if (cnt == 0 && ch == EOF) goto again;
-#endif
-
-   // skip rest of pipe
-   while (ch != EOF) {
-      ch = fgetc(pf);
-      if (ch == ' ' || ch == '\t') {
-         GetLastErrorString() = "expression ambigous";
-         ::pclose(pf);
-         return kTRUE;
-      }
-   }
-
-   ::pclose(pf);
-
-   return kFALSE;
-}
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Expand a pathname getting rid of special shell characaters like ~.$, etc.
@@ -1923,6 +1774,9 @@ int TUnixSystem::Utime(const char *file, Long_t modtime, Long_t actime)
 /// The search path is specified as a : separated list of directories.
 /// Return value is pointing to wfile for compatibility with
 /// Which(const char*,const char*,EAccessMode) version.
+/// \note This function does not support finding files in directories containing
+/// colons in their name. For that specific use case and if you know the filename,
+/// deploy instead TSystem::AccessPathName(dirName+fileName, kReadPermission)
 
 const char *TUnixSystem::FindFile(const char *search, TString& wfil, EAccessMode mode)
 {
@@ -2136,7 +1990,7 @@ void TUnixSystem::Setenv(const char *name, const char *value)
 
 const char *TUnixSystem::Getenv(const char *name)
 {
-   return ::getenv(name);
+   return std::getenv(name);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2348,11 +2202,6 @@ void TUnixSystem::StackTrace()
    delete [] gdb;
    return;
 
-#elif defined(R__AIX)
-   TString script = "procstack ";
-   script += GetPid();
-   Exec(script);
-   return;
 #elif defined(R__SOLARIS)
    char *cppfilt = Which(Getenv("PATH"), "c++filt", kExecutePermission);
    TString script = "pstack ";
@@ -2516,7 +2365,14 @@ void TUnixSystem::StackTrace()
                if (name[0] != '/') noPath = kTRUE;
                if (name.Contains(".so") || name.Contains(".sl")) noShare = kFALSE;
                if (noShare) offset = addr;
-               if (noPath)  name = "`which " + name + "`";
+               if (noPath) {
+                  char *fullpath = noShare ? Which(Getenv("PATH"), name, kExecutePermission)
+                                           : Which(GetDynamicPath(), name, kReadPermission);
+                  if (fullpath) {
+                     name = fullpath;
+                     delete [] fullpath;
+                  }
+               }
                snprintf(buffer, sizeof(buffer), "%s -e %s 0x%016lx", addr2line, name.Data(), offset);
 #endif
                if (FILE *pf = ::popen(buffer, "r")) {
@@ -2894,7 +2750,7 @@ const char *TUnixSystem::GetLinkedLibraries()
       ClosePipe(p);
    }
 #endif
-#elif defined(R__LINUX) || defined(R__SOLARIS) || defined(R__AIX)
+#elif defined(R__LINUX) || defined(R__SOLARIS)
 #if defined(R__WINGCC )
    const char *cLDD="cygcheck";
    const char *cSOEXT=".dll";
@@ -2912,13 +2768,8 @@ const char *TUnixSystem::GetLinkedLibraries()
    TRegexp sovers = "\\.so\\.[0-9]+";
 #else
    const char *cLDD="ldd";
-#if defined(R__AIX)
-   const char *cSOEXT=".a";
-   TRegexp sovers = "\\.a\\.[0-9]+";
-#else
    const char *cSOEXT=".so";
    TRegexp sovers = "\\.so\\.[0-9]+";
-#endif
 #endif
    FILE *p = OpenPipe(TString::Format("%s '%s'", cLDD, exe), "r");
    if (p) {
@@ -3299,10 +3150,8 @@ void TUnixSystem::CloseConnection(int sock, Bool_t force)
 {
    if (sock < 0) return;
 
-#if !defined(R__AIX) || defined(_AIX41) || defined(_AIX43)
    if (force)
       ::shutdown(sock, 2);   // will also close connection of parent
-#endif
 
    while (::close(sock) == -1 && GetErrno() == EINTR)
       ResetErrno();
@@ -4291,7 +4140,7 @@ int TUnixSystem::UnixUnixConnect(const char *sockpath)
 /// Use tcpwindowsize to specify the size of the receive buffer, it has
 /// to be specified here to make sure the window scale option is set (for
 /// tcpwindowsize > 65KB and for platforms supporting window scaling).
-/// The socketBindOption parameter allows to specify how the socket will be 
+/// The socketBindOption parameter allows to specify how the socket will be
 /// bound. See the documentation of ESocketBindOption for the details.
 /// Returns socket fd or -1 if socket() failed, -2 if bind() failed
 /// or -3 if listen() failed.
@@ -4371,7 +4220,7 @@ int TUnixSystem::UnixTcpService(int port, Bool_t reuse, int backlog,
 /// how many sockets can be waiting to be accepted. If port is 0 a port
 /// scan will be done to find a free port. This option is mutual exlusive
 /// with the reuse option.
-/// The socketBindOption parameter allows to specify how the socket will be 
+/// The socketBindOption parameter allows to specify how the socket will be
 /// bound. See the documentation of ESocketBindOption for the details.
 
 int TUnixSystem::UnixUdpService(int port, int backlog, ESocketBindOption socketBindOption)
@@ -4597,6 +4446,12 @@ int TUnixSystem::UnixSend(int sock, const void *buffer, int length, int flag)
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Get shared library search path. Static utility function.
+///
+/// The runtime cost (syscalls) of this function can be shortened by injecting
+/// a pre-calculated result for the system library search path in form of
+/// `export ROOT_LDSYSPATH=$(LD_DEBUG=libs LD_PRELOAD=DOESNOTEXIST ls /tmp/DOESNOTEXIST 2>&1 | grep -m 1 "system search
+/// path" | sed 's/.*=//g' | awk '//{print $1}')` This might be useful in scenarios, where ROOT is instantiated many
+/// times.
 
 static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFALSE)
 {
@@ -4644,15 +4499,13 @@ static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFA
    if (reset || !initialized) {
 
       dynpath_envpart = gSystem->Getenv("ROOT_LIBRARY_PATH");
-      TString rdynpath = gEnv->GetValue("Root.DynamicPath", (char*)0);
+      TString rdynpath = gEnv->GetValue("Root.DynamicPath", nullptr);
       rdynpath.ReplaceAll(": ", ":");  // in case DynamicPath was extended
       if (rdynpath.IsNull()) {
          rdynpath = ".:"; rdynpath += TROOT::GetLibDir();
       }
       TString ldpath;
-   #if defined (R__AIX)
-      ldpath = gSystem->Getenv("LIBPATH");
-   #elif defined(R__MACOSX)
+   #if defined(R__MACOSX)
       ldpath = gSystem->Getenv("DYLD_LIBRARY_PATH");
       if (!ldpath.IsNull())
          ldpath += ":";
@@ -4682,23 +4535,34 @@ static const char *DynamicPath(const char *newpath = nullptr, Bool_t reset = kFA
       dynpath_syspart = "/usr/local/lib:/usr/X11R6/lib:/usr/lib:/lib:";
       dynpath_syspart += "/lib/x86_64-linux-gnu:/usr/local/lib64:/usr/lib64:/lib64:";
    #else
-      // trick to get the system search path
-      std::string cmd("LD_DEBUG=libs LD_PRELOAD=DOESNOTEXIST ls 2>&1");
-      FILE *pf = popen(cmd.c_str (), "r");
-      std::string result = "";
-      char buffer[128];
-      while (!feof(pf)) {
-         if (fgets(buffer, 128, pf) != NULL)
-            result += buffer;
-      }
-      pclose(pf);
-      std::size_t from = result.find("search path=", result.find("(LD_LIBRARY_PATH)"));
-      std::size_t to = result.find("(system search path)");
-      if (from != std::string::npos && to != std::string::npos) {
-         from += 12;
-         std::string sys_path = result.substr(from, to-from);
-         sys_path.erase(std::remove_if(sys_path.begin(), sys_path.end(), isspace), sys_path.end());
-         dynpath_syspart = sys_path.c_str();
+      // Obtain the system search path ...
+
+      // First of all, let's see if an outside entity gave us the system path.
+      // This is a power-user feature for users bringing up many executables with ROOT linked in.
+      // In this case, the system path could be cached in an environment variable ROOT_LDSYSPATH and prevent
+      // repeated sys-calls (popen) and to having to search through potentially long LD_LIBRARY_PATH strings.
+      const auto ldsyspath = std::getenv("ROOT_LDSYSPATH");
+      if (ldsyspath != nullptr) {
+         dynpath_syspart = ldsyspath;
+      } else {
+         // trick to get the system search path at runtime (default case)
+         std::string cmd("LD_DEBUG=libs LD_PRELOAD=DOESNOTEXIST ls 2>&1");
+         FILE *pf = popen(cmd.c_str(), "r");
+         std::string result = "";
+         char buffer[128];
+         while (!feof(pf)) {
+            if (fgets(buffer, 128, pf) != nullptr)
+               result += buffer;
+         }
+         pclose(pf);
+         std::size_t from = result.find("search path=", result.find("(LD_LIBRARY_PATH)"));
+         std::size_t to = result.find("(system search path)");
+         if (from != std::string::npos && to != std::string::npos) {
+            from += 12;
+            std::string sys_path = result.substr(from, to - from);
+            sys_path.erase(std::remove_if(sys_path.begin(), sys_path.end(), isspace), sys_path.end());
+            dynpath_syspart = sys_path.c_str();
+         }
       }
       dynpath_envpart.ReplaceAll("::", ":");
       dynpath_syspart.ReplaceAll("::", ":");
@@ -5108,6 +4972,19 @@ static void GetDarwinProcInfo(ProcInfo_t *procinfo)
 #endif
 
 #if defined(R__LINUX)
+
+namespace {
+bool parseLine(TString &s, const char *prefix, Int_t &field)
+{
+   if (s.BeginsWith(prefix)) {
+      TPRegexp{"^.+: *([^ ]+).*"}.Substitute(s, "$1");
+      field = (s.Atoi() / 1024);
+      return true;
+   }
+   return false;
+};
+} // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 /// Get system info for Linux. Only fBusSpeed is not set.
 
@@ -5121,17 +4998,9 @@ static void GetLinuxSysInfo(SysInfo_t *sysinfo)
             TPRegexp("^.+: *(.*$)").Substitute(s, "$1");
             sysinfo->fModel = s;
          }
-         if (s.BeginsWith("cpu MHz")) {
-            TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-            sysinfo->fCpuSpeed = s.Atoi();
-         }
-         if (s.BeginsWith("cache size")) {
-            TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-            sysinfo->fL2Cache = s.Atoi();
-         }
-         if (s.BeginsWith("processor")) {
-            TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-            sysinfo->fCpus = s.Atoi();
+         parseLine(s, "cpu MHz", sysinfo->fCpuSpeed);
+         parseLine(s, "cache size", sysinfo->fL2Cache);
+         if (parseLine(s, "processor", sysinfo->fCpus)) {
             sysinfo->fCpus++;
          }
       }
@@ -5141,9 +5010,7 @@ static void GetLinuxSysInfo(SysInfo_t *sysinfo)
    f = fopen("/proc/meminfo", "r");
    if (f) {
       while (s.Gets(f)) {
-         if (s.BeginsWith("MemTotal")) {
-            TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-            sysinfo->fPhysRam = (s.Atoi() / 1024);
+         if (parseLine(s, "MemTotal", sysinfo->fPhysRam)) {
             break;
          }
       }
@@ -5222,58 +5089,29 @@ static void GetLinuxMemInfo(MemInfo_t *meminfo)
 {
    TString s;
    FILE *f = fopen("/proc/meminfo", "r");
-   if (!f) return;
+   if (!f)
+      return;
+
    while (s.Gets(f)) {
-      if (s.BeginsWith("MemTotal")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemTotal = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("MemFree")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemFree = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("MemAvailable")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemAvailable = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("Cached")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemCached = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("Buffers")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemBuffer = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("Shmem")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fMemShared = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("SwapTotal")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fSwapTotal = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("SwapFree")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fSwapFree = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("SwapCached")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fSwapCached = (s.Atoi() / 1024);
-      }
-      if (s.BeginsWith("SReclaimable")) {
-         TPRegexp("^.+: *([^ ]+).*").Substitute(s, "$1");
-         meminfo->fSReclaimable = (s.Atoi() / 1024);
-      }
-      
+      parseLine(s, "MemTotal", meminfo->fMemTotal);
+      parseLine(s, "MemFree", meminfo->fMemFree);
+      parseLine(s, "MemAvailable", meminfo->fMemAvailable);
+      parseLine(s, "Cached", meminfo->fMemCached);
+      parseLine(s, "Buffers", meminfo->fMemBuffer);
+      parseLine(s, "Shmem", meminfo->fMemShared);
+      parseLine(s, "SwapTotal", meminfo->fSwapTotal);
+      parseLine(s, "SwapFree", meminfo->fSwapFree);
+      parseLine(s, "SwapCached", meminfo->fSwapCached);
+      parseLine(s, "SReclaimable", meminfo->fSReclaimable);
    }
    fclose(f);
 
    /*
     * Compute memory partition like procps(free), see https://gitlab.com/procps-ng/procps/-/blob/master/proc/sysinfo.c
-    * 
+    *
     * fMemShared is a part of Cached (see https://lore.kernel.org/patchwork/patch/648763/), does not subtract twice from used
     */
-   
+
    meminfo->fMemCached = meminfo->fMemCached + meminfo->fSReclaimable - meminfo->fMemShared;
    const Int_t usedDiff = meminfo->fMemFree + meminfo->fMemCached + meminfo->fSReclaimable + meminfo->fMemBuffer;
 

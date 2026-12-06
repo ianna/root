@@ -1,7 +1,7 @@
 #include <cassert>
 #include <vector>
 #include <algorithm>
-#include <stdlib.h>
+#include <cstdlib>
 #include <TROOT.h>
 #include <TSystem.h>
 #include <TMath.h>
@@ -9,7 +9,7 @@
 #include <TSystem.h>
 #include <TApplication.h>
 #include <TFormula.h>
-#include <v5/TFormula.h>
+#include <ROOT/v5/TFormula.h>
 #include <TRandom.h>
 #include <iostream>
 #include "TFormulaParsingTests.h"

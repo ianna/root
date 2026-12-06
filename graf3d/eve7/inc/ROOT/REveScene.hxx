@@ -74,7 +74,7 @@ protected:
    List_t fElsWithBinaryData;
    std::string fOutputJson;               ///<!
    std::vector<char> fOutputBinary;       ///<!
-   Int_t fTotalBinarySize;                ///<!
+   Int_t fTotalBinarySize{0};             ///<!
 
    std::vector<SceneCommand> fCommands;   ///<!
 
@@ -86,7 +86,7 @@ public:
    REveScene(const std::string &n = "REveScene", const std::string &t = "");
    ~REveScene() override;
 
-   Int_t WriteCoreJson(nlohmann::json &cj, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &cj, Int_t rnr_offset) override;
    Bool_t SingleRnrState() const override { return kTRUE; }
 
    void   SetHierarchical(Bool_t h) { fHierarchical = h; }
@@ -101,10 +101,17 @@ public:
    void EndAcceptingChanges();
 
    void StreamElements();
-   void StreamJsonRecurse(REveElement *el, nlohmann::json &jobj);
+   void StreamJsonRecurse(REveElement *el, REveJson &jobj);
 
    void StreamRepresentationChanges();
+
+   void StreamMotionChanges(REveJson &arr);
    void SendChangesToSubscribers();
+   void ClearOutput();
+
+   /// Output of the last StreamElements() or StreamRepresentationChanges().
+   const std::string &GetOutputJson() const { return fOutputJson; }
+   const std::vector<char> &GetOutputBinary() const { return fOutputBinary; }
 
    Bool_t HasSubscribers() const { return !fSubscribers.empty(); }
    void AddSubscriber(std::unique_ptr<REveClient> &&sub);

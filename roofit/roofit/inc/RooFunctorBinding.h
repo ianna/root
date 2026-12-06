@@ -18,7 +18,6 @@
 #include "RooListProxy.h"
 #include "RooAbsPdf.h"
 #include "RooRealProxy.h"
-#include "RooMsgService.h"
 #include "Math/IFunction.h"
 
 namespace RooFit {
@@ -33,9 +32,12 @@ public:
   RooFunctorBinding() = default;
   RooFunctorBinding(const char *name, const char *title, const ROOT::Math::IBaseFunctionMultiDim& ftor, const RooArgList& vars);
   RooFunctorBinding(const RooFunctorBinding& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooFunctorBinding(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooFunctorBinding(*this,newname); }
   inline ~RooFunctorBinding() override { delete[] x ; }
   void printArgs(std::ostream& os) const override ;
+
+  ROOT::Math::IBaseFunctionMultiDim const *function() const { return func; }
+  RooArgList const &variables() const { return vars; }
 
 protected:
 
@@ -44,9 +46,6 @@ protected:
   const ROOT::Math::IBaseFunctionMultiDim* func = nullptr; // Functor
   RooListProxy vars; // Argument reference
   double *x = nullptr; // Argument value array
-
-
-private:
 
   ClassDefOverride(RooFunctorBinding,1) // RooAbsReal binding to a ROOT::Math::IBaseFunctionMultiDim
 };
@@ -58,9 +57,12 @@ public:
   RooFunctorPdfBinding() = default;
   RooFunctorPdfBinding(const char *name, const char *title, const ROOT::Math::IBaseFunctionMultiDim& ftor, const RooArgList& vars);
   RooFunctorPdfBinding(const RooFunctorPdfBinding& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooFunctorPdfBinding(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooFunctorPdfBinding(*this,newname); }
   inline ~RooFunctorPdfBinding() override { delete[] x ; }
   void printArgs(std::ostream& os) const override ;
+
+  ROOT::Math::IBaseFunctionMultiDim const *function() const { return func; }
+  RooArgList const &variables() const { return vars; }
 
 protected:
 
@@ -69,9 +71,6 @@ protected:
   const ROOT::Math::IBaseFunctionMultiDim* func = nullptr;    // Functor
   RooListProxy vars ;    // Argument reference
   double *x = nullptr; // Argument value array
-
-
-private:
 
   ClassDefOverride(RooFunctorPdfBinding,1) // RooAbsPdf binding to a ROOT::Math::IBaseFunctionMultiDim
 };

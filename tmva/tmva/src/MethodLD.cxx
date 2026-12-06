@@ -63,7 +63,6 @@ using std::vector;
 
 REGISTER_METHOD(LD)
 
-ClassImp(TMVA::MethodLD);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// standard constructor for the LD
@@ -157,7 +156,6 @@ void TMVA::MethodLD::Train( void )
    // nice output
    PrintCoefficients();
 
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

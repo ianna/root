@@ -15,7 +15,6 @@
 #include "TNamed.h"
 #include "TAttMarker.h"
 #include "TAttLine.h"
-#include "TAttBBox.h"
 
 #include "ROOT/REveElement.hxx"
 #include "ROOT/REveProjectionBases.hxx"
@@ -37,9 +36,7 @@ class REveStraightLineSet : public REveElement,
                             public REveProjectable,
                             public TAttLine,
                             public TAttMarker,
-                            public TAttBBox,
-                            public REveSecondarySelectable
-{
+                            public REveSecondarySelectable {
 private:
    REveStraightLineSet(const REveStraightLineSet&) = delete;
    REveStraightLineSet& operator=(const REveStraightLineSet&) = delete;
@@ -115,12 +112,11 @@ public:
 
    TClass* ProjectedClass(const REveProjection* p) const override;
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
    void  BuildRenderData() override;
 
    void ComputeBBox() override;
 };
-
 
 ///////////////////////////////////////////////////////////////////////////////
 /// REveStraightLineSetProjected

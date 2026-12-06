@@ -9,50 +9,56 @@
 # @author Pere Mato, CERN
 ############################################################################
 
+set(GRAF_HEADERS
+  TArc.h
+  TArrow.h
+  TAttImage.h
+  TBox.h
+  TCandle.h
+  TCrown.h
+  TCurlyArc.h
+  TCurlyLine.h
+  TCutG.h
+  TDiamond.h
+  TEllipse.h
+  TFrame.h
+  TGaxis.h
+  TGraphPolar.h
+  TGraphPolargram.h
+  TGraphQQ.h
+  TImage.h
+  TImagePlugin.h
+  TLatex.h
+  TLegend.h
+  TLegendEntry.h
+  TLine.h
+  TLink.h
+  TMarker.h
+  TMathText.h
+  TPave.h
+  TPaveLabel.h
+  TPaveStats.h
+  TPaveText.h
+  TPavesText.h
+  TPie.h
+  TPieSlice.h
+  TPoints.h
+  TPolyLine.h
+  TTF.h
+  TTFhandle.h
+  TText.h
+  TWbox.h
+)
+
 ROOT_STANDARD_LIBRARY_PACKAGE(Graf
   HEADERS
-    TArc.h
-    TArrow.h
-    TAttImage.h
-    TBox.h
-    TCandle.h
-    TCrown.h
-    TCurlyArc.h
-    TCurlyLine.h
-    TCutG.h
-    TDiamond.h
-    TEllipse.h
-    TFrame.h
-    TGaxis.h
-    TGraphPolar.h
-    TGraphPolargram.h
-    TGraphQQ.h
-    TImage.h
-    TImagePlugin.h
-    TLatex.h
-    TLegend.h
-    TLegendEntry.h
-    TLine.h
-    TLink.h
-    TMarker.h
-    TMathText.h
-    TPave.h
-    TPaveLabel.h
-    TPaveStats.h
-    TPaveText.h
-    TPavesText.h
-    TPie.h
-    TPieSlice.h
-    TPoints.h
-    TPolyLine.h
-    TTF.h
-    TText.h
-    TWbox.h
+    ${GRAF_HEADERS}
   SOURCES
     src/TArc.cxx
     src/TArrow.cxx
     src/TAttImage.cxx
     src/TBox.cxx
+    src/TBoxInteractive.cxx
     src/TCandle.cxx
     src/TCrown.cxx
     src/TCurlyArc.cxx
@@ -83,21 +89,35 @@ ROOT_STANDARD_LIBRARY_PACKAGE(Graf
     src/TPoints.cxx
     src/TPolyLine.cxx
     src/TTF.cxx
+    src/TTFhandle.cxx
     src/TText.cxx
     src/TWbox.cxx
   DICTIONARY_OPTIONS
     -writeEmptyRootPCM
   LIBRARIES
-    ${FREETYPE_LIBRARIES}
+    Freetype::Freetype
     ZLIB::ZLIB
-    mathtext
+    mathtext::mathtext
   DEPENDENCIES
     Hist
     Matrix
     MathCore
     RIO
-  BUILTINS
-    FREETYPE
 )
 
-target_include_directories(Graf PRIVATE ${FREETYPE_INCLUDE_DIRS})
+# suppress warnings about deprecated TTF.h
+target_compile_definitions(Graf PRIVATE ROOT_TTFsupport)
+
+set(RELATIVE_INC_HEADERS ${GRAF_HEADERS})
+list(TRANSFORM RELATIVE_INC_HEADERS PREPEND inc/)
+target_sources(Graf
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/ src/
+  FILES
+    ${RELATIVE_INC_HEADERS}
+    inc/LinkDef.h
+    src/TBoxInteractive.h
+    src/TLineInteractive.h
+)

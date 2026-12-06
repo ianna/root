@@ -12,16 +12,37 @@
 /**
 \file TFile.cxx
 \class TFile
-\ingroup IO
-\brief A ROOT file is an on-disk file, usually with extension .root, that stores objects in a file-system-like logical structure, possibly including subdirectory hierarchies.
+\ingroup io_files
+\brief A file, usually with extension .root, that stores data and code in the form of serialized objects in a
+file-system-like logical structure, possibly including subdirectory hierarchies.
+\note ROOT files contain data, and executable code, for example through TExec, TMacro, and TFormula instances. As for
+all files, **do not open ROOT files from an unknown origin!**
 \note See also \ref IO
 \note See also \ref rootio (or `io/doc/TFile` folder in your codebase)
+
+ROOT files a are an efficient mean to store C++ class instances, e.g. data,
+both as individual objects, in a so called *row-wise fashion*, and in a
+*so-called columnar fashion*. Also executable code can be stored in ROOT files,
+for example in the form of TMacro, TExec or TFormula instances, and the
+related federation of classes.
+
+For example, a TCanvas or TPad instance may rely on TExec instances stored in
+their *list of executables* to obtain certain graphics effects: in this case,
+code will be executed upon drawing. A TH1 or a TGraph instance, as well as
+their multidimensional counterparts and derived classes, may also execute code
+upon drawing through TExec instances stored in their *list of functions*.
+Another example of code which is executable is represented by TFormula
+instances, that are the "computational workhorse" of function classes such as
+TF1, its multidimensional counterparts, and related classes. There, jitted C++
+code is executed for example upon evaluation, for example during fits or
+drawing operations, to obtain maximum runtime performance.
+
 
 <details>
 <summary>ROOT file data format specification</summary>
 
 A ROOT file is composed of a header, followed by consecutive data records
-(`TKey` instances) with a well defined format.
+(TKey instances) with a well defined format.
 
 The first data record starts at byte fBEGIN (currently set to kBEGIN).
 Bytes 1->kBEGIN contain the file description, when fVersion >= 1000000
@@ -90,7 +111,7 @@ The structure of a directory is shown in TDirectoryFile::TDirectoryFile
 #endif
 #endif
 #include <fcntl.h>
-#include <errno.h>
+#include <cerrno>
 #include <sys/stat.h>
 #ifndef WIN32
 #include <unistd.h>
@@ -106,9 +127,7 @@ The structure of a directory is shown in TDirectoryFile::TDirectoryFile
 #include "Bytes.h"
 #include "Compression.h"
 #include "RConfigure.h"
-#include "Strlen.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 #include "TArrayC.h"
 #include "TBuffer.h"
 #include "TClass.h"
@@ -141,17 +160,22 @@ The structure of a directory is shown in TDirectoryFile::TDirectoryFile
 #include "TMathBase.h"
 #include "TObjString.h"
 #include "TStopwatch.h"
+#define ROOT_compiledata_cxx
 #include "compiledata.h"
-#include <cmath>
-#include <iostream>
-#include <set>
 #include "TSchemaRule.h"
 #include "TSchemaRuleSet.h"
 #include "TThreadSlots.h"
 #include "TGlobal.h"
 #include "ROOT/RConcurrentHashColl.hxx"
+#include "ROOT/InternalIOUtils.hxx"
+
+#include <cinttypes>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
 #include <memory>
-#include <inttypes.h>
+#include <set>
 
 #ifdef R__FBSD
 #include <sys/extattr.h>
@@ -183,7 +207,6 @@ ROOT::Internal::RConcurrentHashColl TFile::fgTsSIHashes;
 
 const Int_t kBEGIN = 100;
 
-ClassImp(TFile);
 
 //*-*x17 macros/layout_file
 // Needed to add the "fake" global gFile to the list of globals.
@@ -226,15 +249,19 @@ TFile::TFile() : TDirectoryFile(), fCompress(ROOT::RCompressionSetting::EAlgorit
 ///
 /// Option | Description
 /// -------|------------
-/// NEW or CREATE                     | Create a new file and open it for writing, if the file already exists the file is not opened.
-/// RECREATE                          | Create a new file, if the file already exists it will be overwritten.
-/// UPDATE                            | Open an existing file for writing. If no file exists, it is created.
-/// READ                              | Open an existing file for reading (default).
-/// NET                               | Used by derived remote file access classes, not a user callable option.
-/// WEB                               | Used by derived remote http access class, not a user callable option.
-/// READ_WITHOUT_GLOBALREGISTRATION   | Used by TTreeProcessorMT, not a user callable option.
+/// NEW or CREATE                     | Create a new file and open it for writing, if the file already exists the file
+/// is not opened. RECREATE                          | Create a new file, if the file already exists it will be
+/// overwritten. UPDATE                            | Open an existing file for writing. If no file exists, it is
+/// created. READ                              | Open an existing file for reading (default). NET | Used by derived
+/// remote file access classes, not a user callable option. WEB                               | Used by derived remote
+/// http access class, not a user callable option. READ_WITHOUT_GLOBALREGISTRATION   | Used by TTreeProcessorMT, not a
+/// user callable option.
 ///
 /// If option = "" (default), READ is assumed.
+/// \note Even in READ mode, if the file is the current directory `cd()`, and you create e.g. a new histogram in your
+/// code, the histogram will be appended (but not written) to this directory, and automatically deleted when closing the
+/// file. To avoid this behavior, call hist->SetDirectory(nullptr); after creating it.
+///
 /// The file can be specified as a URL of the form:
 ///
 ///     file:///user/rdm/bla.root or file:/user/rdm/bla.root
@@ -252,12 +279,12 @@ TFile::TFile() : TDirectoryFile(), fCompress(ROOT::RCompressionSetting::EAlgorit
 ///
 ///     file.tar?filetype=raw
 ///
-/// This is convenient because the many remote file access plugins allow
-/// easy access to/from the many different mass storage systems.
+/// This can be convenient because the many file access plugins allow
+/// easy access to remote endpoints, e.g. mass storage pools.
 /// The title of the file (ftitle) will be shown by the ROOT browsers.
 /// A ROOT file (like a Unix file system) may contain objects and
-/// directories. There are no restrictions for the number of levels
-/// of directories.
+/// directories, as well as executable code. There are no restrictions
+/// for the number of levels of directories.
 /// A ROOT file is designed such that one can write in the file in pure
 /// sequential mode (case of BATCH jobs). In this case, the file may be
 /// read sequentially again without using the file index written
@@ -285,7 +312,9 @@ TFile::TFile() : TDirectoryFile(), fCompress(ROOT::RCompressionSetting::EAlgorit
 /// The enumeration ROOT::RCompressionSetting::EAlgorithm associates each
 /// algorithm with a number. There is a utility function to help
 /// to set the value of compress. For example,
+///
 ///     ROOT::CompressionSettings(ROOT::kLZMA, 1)
+///
 /// will build an integer which will set the compression to use
 /// the LZMA algorithm and compression level 1.  These are defined
 /// in the header file <em>Compression.h</em>.
@@ -312,7 +341,7 @@ TFile::TFile() : TDirectoryFile(), fCompress(ROOT::RCompressionSetting::EAlgorit
 /// }
 /// ~~~
 /// When opening the file, the system checks the validity of this directory.
-/// If something wrong is detected, an automatic Recovery is performed. In
+/// If something wrong is detected, an automatic recovery is performed. In
 /// this case, the file is scanned sequentially reading all logical blocks
 /// and attempting to rebuild a correct directory (see TFile::Recover).
 /// One can disable the automatic recovery procedure when reading one
@@ -336,6 +365,14 @@ TFile::TFile() : TDirectoryFile(), fCompress(ROOT::RCompressionSetting::EAlgorit
 /// ~~~{.cpp}
 ///   TFile *f = TFile::Open("tmpname.root?reproducible=fixedname","RECREATE","File title");
 /// ~~~
+///
+/// To check for the health status of a TFile and detect corruption, you can perform the following checks after opening it:
+/// ~~~{.cpp}
+///   std::unique_ptr<TFile> f{TFile::Open("name.root", "READ")};
+///   auto bad_input = (f == nullptr); // File could not be open, e.g. if input url was incorrect or incorrect permissions.
+///   auto bad_initalization = (f && f->IsZombie()); // something went wrong in the constructor, for example when TFile is corrupt
+///   auto bad_storage = (f && f->TestBit(TFile::kRecovered)); // The TFile had to run the recovery mechanism when opening the file; often due to the file being incorrectly closed.
+/// ~~~
 
 TFile::TFile(const char *fname1, Option_t *option, const char *ftitle, Int_t compress)
            : TDirectoryFile(), fCompress(compress), fUrl(fname1,kTRUE)
@@ -354,6 +391,8 @@ TFile::TFile(const char *fname1, Option_t *option, const char *ftitle, Int_t com
    };
 
    fOption = option;
+   fOption.ToUpper();
+
    if (strlen(fUrl.GetProtocol()) != 0 && strcmp(fUrl.GetProtocol(), "file") != 0 && !fOption.BeginsWith("NET") &&
        !fOption.BeginsWith("WEB")) {
       Error("TFile",
@@ -397,8 +436,6 @@ TFile::TFile(const char *fname1, Option_t *option, const char *ftitle, Int_t com
    fUnits        = 4;
    fCacheReadMap = new TMap();
    SetBit(kBinaryFile, kTRUE);
-
-   fOption.ToUpper();
 
    if (fIsRootFile && !fIsPcmFile && fOption != "NEW" && fOption != "CREATE"
        && fOption != "RECREATE") {
@@ -530,7 +567,7 @@ TFile::TFile(const char *fname1, Option_t *option, const char *ftitle, Int_t com
    // Connect to file system stream
    if (create || update) {
 #ifndef WIN32
-      fD = TFile::SysOpen(fname.Data(), O_RDWR | O_CREAT, 0644);
+      fD = TFile::SysOpen(fname.Data(), O_RDWR | O_CREAT, 0666);
 #else
       fD = TFile::SysOpen(fname.Data(), O_RDWR | O_CREAT | O_BINARY, S_IREAD | S_IWRITE);
 #endif
@@ -542,7 +579,7 @@ TFile::TFile(const char *fname1, Option_t *option, const char *ftitle, Int_t com
       fWritable = kTRUE;
    } else {
 #ifndef WIN32
-      fD = TFile::SysOpen(fname.Data(), O_RDONLY, 0644);
+      fD = TFile::SysOpen(fname.Data(), O_RDONLY, 0666);
 #else
       fD = TFile::SysOpen(fname.Data(), O_RDONLY | O_BINARY, S_IREAD | S_IWRITE);
 #endif
@@ -569,7 +606,7 @@ TFile::~TFile()
    // call Close("nodelete")
    // then later call delete TFile
    // which means that at this point we might still have object held and those
-   // might requires a 'valid' TFile object in their desctructor (for example,
+   // might requires a 'valid' TFile object in their destructor (for example,
    // TTree call's GetReadCache which expects a non-null fCacheReadMap).
    // So delete the objects (if any) now.
 
@@ -593,8 +630,8 @@ TFile::~TFile()
    }
 
    if (IsOnHeap()) {
-      // Delete object from CINT symbol table so it can not be used anymore.
-      // CINT object are always on the heap.
+      // Delete object from Cling symbol table so it can not be used anymore.
+      // Cling objects are always on the heap.
       gInterpreter->ResetGlobalVar(this);
    }
 
@@ -1080,26 +1117,7 @@ TFile *&TFile::CurrentFile()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Delete object namecycle.
-///
-/// \param[in] namecycle Encodes the name and cycle of the objects to delete
-///
-/// Namecycle identifies an object in the top directory of the file namecycle
-/// has the format <em>name;cycle</em>.
-///   - <em>name  = *</em> means all objects
-///   - <em>cycle = *</em> means all cycles (memory and keys)
-///   - <em>cycle = ""</em> or cycle = 9999 ==> apply to a memory object
-/// When name=* use T* to delete subdirectories also
-///
-/// Examples:
-/// name/cycle | Action
-/// -----------|-------
-/// foo   | delete object named foo in memory
-/// foo;1 | delete cycle 1 of foo on file
-/// foo;* | delete all cycles of foo on disk and also from memory
-/// *;2   | delete all objects on file having the cycle 2
-/// *;*   | delete all objects from memory and file
-/// T*;*  | delete all objects from memory and file and all subdirectories
+/// \copydoc TDirectoryFile::Delete
 
 void TFile::Delete(const char *namecycle)
 {
@@ -1135,8 +1153,10 @@ void TFile::DrawMap(const char *keys, Option_t *option)
 {
    TPluginHandler *h;
    if ((h = gROOT->GetPluginManager()->FindHandler("TFileDrawMap"))) {
-      if (h->LoadPlugin() == -1)
+      if (h->LoadPlugin() == -1) {
+         ::Error("TFile::Open", "Failed to load plugin TFileDrawMap");
          return;
+      }
       h->ExecPlugin(3, this, keys, option);
    }
 }
@@ -1389,8 +1409,8 @@ TFile::InfoListRet TFile::GetStreamerInfoListImpl(bool lookupSICache)
    if (fSeekInfo) {
       TDirectory::TContext ctxt(this); // gFile and gDirectory used in ReadObj
       auto key = std::make_unique<TKey>(this);
-      std::vector<char> buffer(fNbytesInfo+1);
-      auto buf = buffer.data();
+      auto buffer = std::make_unique<char[]>(fNbytesInfo+1);
+      auto buf = buffer.get();
       Seek(fSeekInfo);                         // NOLINT: silence clang-tidy warnings
       if (ReadBuffer(buf,fNbytesInfo)) {       // NOLINT: silence clang-tidy warnings
          // ReadBuffer returns kTRUE in case of failure.
@@ -1412,8 +1432,9 @@ TFile::InfoListRet TFile::GetStreamerInfoListImpl(bool lookupSICache)
             return {nullptr, 0, hash};
          }
       }
-      key->ReadKeyBuffer(buf);
-      list = dynamic_cast<TList*>(key->ReadObjWithBuffer(buffer.data()));
+      if (!key->ReadKeyBuffer(buf, fNbytesInfo))
+         return {nullptr, 1, hash};
+      list = dynamic_cast<TList*>(key->ReadObjWithBuffer(buffer.get()));
       if (list) list->SetOwner();
    } else {
       list = (TList*)Get("StreamerInfo"); //for versions 2.26 (never released)
@@ -1699,22 +1720,27 @@ std::optional<ROOT::Detail::TKeyMapNode> ROOT::Detail::TKeyMapIterable::TIterato
    }
 
    const auto readString = [&buffer, &header](bool skipCheck = false) {
-      char stringLen;
-      char str[256];
+      std::uint8_t stringLenShort;
+      std::uint32_t stringLen;
       if (!skipCheck && ((buffer - header) >= headerSize)) {
          stringLen = 0;
       } else {
-         frombuf(buffer, &stringLen);
-         if (stringLen < 0)
-            stringLen = 0;
-         else if ((buffer - header) + stringLen > headerSize)
+         frombuf(buffer, &stringLenShort);
+         if (stringLenShort == 0xFF)
+            frombuf(buffer, &stringLen);
+         else
+            stringLen = stringLenShort;
+
+         if ((buffer - header) + stringLen > headerSize)
             stringLen = headerSize - (buffer - header);
       }
-      for (int i = 0; i < stringLen; ++i)
-         frombuf(buffer, &str[i]);
-      str[static_cast<int>(stringLen)] = 0;
 
-      return std::string(str, stringLen);
+      std::string str;
+      if (stringLen)
+         str = std::string(buffer, stringLen);
+      buffer += stringLen;
+
+      return str;
    };
 
    node.fClassName = readString(true);
@@ -1857,7 +1883,6 @@ Bool_t TFile::ReadBuffer(char *buf, Int_t len)
 ///
 /// The value pos[i] is the seek position of block i of length len[i].
 /// Note that for nbuf=1, this call is equivalent to TFile::ReafBuffer.
-/// This function is overloaded by TNetFile, TWebFile, etc.
 /// Returns kTRUE in case of failure.
 
 Bool_t TFile::ReadBuffers(char *buf, Long64_t *pos, Int_t *len, Int_t nbuf)
@@ -2089,13 +2114,6 @@ TProcessID  *TFile::ReadProcessID(UShort_t pidf)
 
 Int_t TFile::Recover()
 {
-   Short_t  keylen,cycle;
-   UInt_t   datime;
-   Int_t    nbytes,date,time,objlen,nwheader;
-   Long64_t seekkey,seekpdir;
-   char     header[1024];
-   char    *buffer, *bufread;
-   char     nwhc;
    Long64_t idcur = fBEGIN;
 
    Long64_t size;
@@ -2108,12 +2126,12 @@ Int_t TFile::Recover()
 
    if (fWritable && !fFree) fFree  = new TList;
 
-   TKey *key;
    Int_t nrecov = 0;
-   nwheader = 1024;
-   Int_t nread = nwheader;
 
    while (idcur < fEND) {
+      char header[1024];
+      int nread = sizeof(header);
+
       Seek(idcur);                             // NOLINT: silence clang-tidy warnings
       if (idcur+nread >= fEND) nread = fEND-idcur-1;
       if (ReadBuffer(header, nread)) {         // NOLINT: silence clang-tidy warnings
@@ -2122,8 +2140,8 @@ Int_t TFile::Recover()
                GetName(),idcur);
          break;
       }
-      buffer  = header;
-      bufread = header;
+      char *buffer = header;
+      Int_t nbytes;
       frombuf(buffer, &nbytes);
       if (!nbytes) {
          Error("Recover","Address = %lld\tNbytes = %d\t=====E R R O R=======", idcur, nbytes);
@@ -2137,10 +2155,15 @@ Int_t TFile::Recover()
       }
       Version_t versionkey;
       frombuf(buffer, &versionkey);
+      Int_t objlen;
       frombuf(buffer, &objlen);
+      UInt_t datime;
       frombuf(buffer, &datime);
+      Short_t keylen;
       frombuf(buffer, &keylen);
+      Short_t cycle;
       frombuf(buffer, &cycle);
+      Long64_t seekkey, seekpdir;
       if (versionkey > 1000) {
          frombuf(buffer, &seekkey);
          frombuf(buffer, &seekpdir);
@@ -2149,31 +2172,34 @@ Int_t TFile::Recover()
          frombuf(buffer, &skey);  seekkey  = (Long64_t)skey;
          frombuf(buffer, &sdir);  seekpdir = (Long64_t)sdir;
       }
-      frombuf(buffer, &nwhc);
-      char *classname = nullptr;
-      if (nwhc <= 0 || nwhc > 100) break;
-      classname = new char[nwhc+1];
-      int i, nwhci = nwhc;
-      for (i = 0;i < nwhc; i++) frombuf(buffer, &classname[i]);
-      classname[nwhci] = '\0';
+      char classnameLen;
+      frombuf(buffer, &classnameLen);
+      char classname[101];
+      if (classnameLen <= 0 || classnameLen > (Int_t)sizeof(classname))
+         break;
+      memcpy(classname, buffer, classnameLen);
+      buffer += classnameLen;
+      classname[static_cast<std::size_t>(classnameLen)] = '\0';
+      Int_t date, time;
       TDatime::GetDateTime(datime, date, time);
       TClass *tclass = TClass::GetClass(classname);
       if (seekpdir == fSeekDir && tclass && !tclass->InheritsFrom(TFile::Class())
                                && strcmp(classname,"TBasket")) {
-         key = new TKey(this);
-         key->ReadKeyBuffer(bufread);
-         if (!strcmp(key->GetName(),"StreamerInfo")) {
+         TKey *key = new TKey(this);
+         char *bufread = header;
+         bool keyRead = key->ReadKeyBuffer(bufread, sizeof(header));
+         if (!keyRead || !strcmp(key->GetName(), "StreamerInfo")) {
             fSeekInfo = seekkey;
             SafeDelete(fInfoCache);
             fNbytesInfo = nbytes;
+            delete key;
          } else {
-            AppendKey(key);
+            AppendKey(key); // ownership transferred, do not to delete key here
             nrecov++;
             SetBit(kRecovered);
             Info("Recover", "%s, recovered key %s:%s at address %lld",GetName(),key->GetClassName(),key->GetName(),idcur);
          }
       }
-      delete [] classname;
       idcur += nbytes;
    }
    if (fWritable) {
@@ -2247,7 +2273,7 @@ Int_t TFile::ReOpen(Option_t *mode)
       // open in READ mode
       fOption = opt;    // set fOption before SysOpen() for TNetFile
 #ifndef WIN32
-      fD = SysOpen(fRealName, O_RDONLY, 0644);
+      fD = SysOpen(fRealName, O_RDONLY, 0666);
 #else
       fD = SysOpen(fRealName, O_RDONLY | O_BINARY, S_IREAD | S_IWRITE);
 #endif
@@ -2269,7 +2295,7 @@ Int_t TFile::ReOpen(Option_t *mode)
       // open in UPDATE mode
       fOption = opt;    // set fOption before SysOpen() for TNetFile
 #ifndef WIN32
-      fD = SysOpen(fRealName, O_RDWR | O_CREAT, 0644);
+      fD = SysOpen(fRealName, O_RDWR | O_CREAT, 0666);
 #else
       fD = SysOpen(fRealName, O_RDWR | O_CREAT | O_BINARY, S_IREAD | S_IWRITE);
 #endif
@@ -2475,7 +2501,7 @@ void TFile::SumBuffer(Int_t bufsize)
 /// The linked list of FREE segments is written.
 /// The file header is written (bytes 1->fBEGIN).
 
-Int_t TFile::Write(const char *, Int_t opt, Int_t bufsiz)
+Int_t TFile::Write(const char *, Int_t opt, Int_t bufsize)
 {
    if (!IsWritable()) {
       if (!TestBit(kWriteError)) {
@@ -2493,7 +2519,7 @@ Int_t TFile::Write(const char *, Int_t opt, Int_t bufsiz)
    }
 
    fMustFlush = kFALSE;
-   Int_t nbytes = TDirectoryFile::Write(0, opt, bufsiz); // Write directory tree
+   Int_t nbytes = TDirectoryFile::Write(0, opt, bufsize); // Write directory tree
    WriteStreamerInfo();
    WriteFree();                       // Write free segments linked list
    WriteHeader();                     // Now write file header
@@ -2727,14 +2753,14 @@ void TFile::WriteHeader()
 /// new (default) | A new directory dirname is created. If dirname already exist, an error message is printed and the function returns.
 /// recreate      | If dirname does not exist, it is created (like in "new"). If dirname already exist, all existing files in dirname are deleted before creating the new files.
 /// update        | New classes are added to the existing directory. Existing classes with the same name are replaced by the new definition. If the directory dirname doest not exist, same effect as "new".
-/// genreflex     | Use genreflex rather than rootcint to generate the dictionary.
+/// genreflex     | Use genreflex rather than rootcling to generate the dictionary.
 /// par           | Create a PAR file with the minimal set of code needed to read the content of the ROOT file. The name of the PAR file is basename(dirname), with extension '.par' enforced; the PAR file will be created at dirname(dirname).
 ///
 /// If, in addition to one of the 3 above options, the option "+" is specified,
 /// the function will generate:
 ///   - a script called MAKEP to build the shared lib
 ///   - a dirnameLinkDef.h file
-///   - rootcint will be run to generate a dirnameProjectDict.cxx file
+///   - rootcling will be run to generate a dirnameProjectDict.cxx file
 ///   - dirnameProjectDict.cxx will be compiled with the current options in compiledata.h
 ///   - a shared lib dirname.so will be created.
 /// If the option "++" is specified, the generated shared lib is dynamically
@@ -2746,10 +2772,10 @@ void TFile::WriteHeader()
 ///   - creates a new directory demo unless it already exist
 ///   - clear the previous directory content
 ///   - generate the xxx.h files for all classes xxx found in this file
-///    and not yet known to the CINT dictionary.
+///    and not yet known to the Cling dictionary.
 ///   - creates the build script MAKEP
 ///   - creates a LinkDef.h file
-///   - runs rootcint generating demoProjectDict.cxx
+///   - runs rootcling generating demoProjectDict.cxx
 ///   - compiles demoProjectDict.cxx into demoProjectDict.o
 ///   - generates a shared lib demo.so
 ///   - dynamically links the shared lib demo.so to the executable
@@ -2770,100 +2796,51 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
 {
    TString opt = option;
    opt.ToLower();
-   Bool_t makepar = kFALSE;
-   TString parname, pardir;
-   if (opt.Contains("par")) {
-      // Create a PAR file
-      parname = gSystem->BaseName(dirname);
-      if (parname.EndsWith(".par")) parname.ReplaceAll(".par","");
-      pardir = gSystem->GetDirName(dirname);
-      // Cleanup or prepare the dirs
-      TString path, filepath;
-      void *dir = gSystem->OpenDirectory(pardir);
-      if (dir) {
-         path.Form("%s/%s", pardir.Data(), parname.Data());
-         void *dirp = gSystem->OpenDirectory(path);
-         if (dirp) {
-            path += "/PROOF-INF";
-            void *dirinf = gSystem->OpenDirectory(path);
-            const char *afile = 0;
-            if (dirinf) {
-               while ((afile = gSystem->GetDirEntry(dirinf))) {
-                  if (strcmp(afile,".") == 0) continue;
-                  if (strcmp(afile,"..") == 0) continue;
-                  filepath.Form("%s/%s", path.Data(), afile);
-                  if (gSystem->Unlink(filepath))
-                     Warning("MakeProject", "1: problems unlinking '%s' ('%s', '%s')", filepath.Data(), path.Data(), afile);
-               }
-               gSystem->FreeDirectory(dirinf);
-            }
-            gSystem->Unlink(path);
-            path.Form("%s/%s", pardir.Data(), parname.Data());
-            while ((afile = gSystem->GetDirEntry(dirp))) {
-               if (strcmp(afile,".") == 0) continue;
-               if (strcmp(afile,"..") == 0) continue;
-               filepath.Form("%s/%s", path.Data(), afile);
-               if (gSystem->Unlink(filepath))
-                  Warning("MakeProject", "2: problems unlinking '%s' ('%s', '%s')", filepath.Data(), path.Data(), afile);
-            }
-            gSystem->FreeDirectory(dirp);
-            if (gSystem->Unlink(path))
-               Warning("MakeProject", "problems unlinking '%s'", path.Data());
-         }
+
+   void *dir = gSystem->OpenDirectory(dirname);
+   TString dirpath;
+
+   if (opt.Contains("update")) {
+      // check that directory exist, if not create it
+      if (!dir) {
+         gSystem->mkdir(dirname);
       }
-      // Make sure that the relevant dirs exists: this is mandatory, so we fail if unsuccessful
-      path.Form("%s/%s/PROOF-INF", pardir.Data(), parname.Data());
-      if (gSystem->mkdir(path, kTRUE)) {
-         Error("MakeProject", "problems creating '%s'", path.Data());
-         return;
-      }
-      makepar = kTRUE;
 
-   } else {
-      void *dir = gSystem->OpenDirectory(dirname);
-      TString dirpath;
-
-      if (opt.Contains("update")) {
-         // check that directory exist, if not create it
-         if (!dir) {
-            gSystem->mkdir(dirname);
-         }
-
-      } else if (opt.Contains("recreate")) {
-         // check that directory exist, if not create it
-         if (!dir) {
-            if (gSystem->mkdir(dirname) < 0) {
-               Error("MakeProject","cannot create directory '%s'",dirname);
-               return;
-            }
-         }
-         // clear directory
-         while (dir) {
-            const char *afile = gSystem->GetDirEntry(dir);
-            if (!afile) break;
-            if (strcmp(afile,".") == 0) continue;
-            if (strcmp(afile,"..") == 0) continue;
-            dirpath.Form("%s/%s",dirname,afile);
-            gSystem->Unlink(dirpath);
-         }
-
-      } else {
-         // new is assumed
-         // if directory already exist, print error message and return
-         if (dir) {
-            Error("MakeProject","cannot create directory %s, already existing",dirname);
-            gSystem->FreeDirectory(dir);
-            return;
-         }
+   } else if (opt.Contains("recreate")) {
+      // check that directory exist, if not create it
+      if (!dir) {
          if (gSystem->mkdir(dirname) < 0) {
             Error("MakeProject","cannot create directory '%s'",dirname);
             return;
          }
       }
+      // clear directory
+      while (dir) {
+         const char *afile = gSystem->GetDirEntry(dir);
+         if (!afile) break;
+         if (strcmp(afile,".") == 0) continue;
+         if (strcmp(afile,"..") == 0) continue;
+         dirpath.Form("%s/%s",dirname,afile);
+         gSystem->Unlink(dirpath);
+      }
+
+   } else {
+      // new is assumed
+      // if directory already exist, print error message and return
       if (dir) {
+         Error("MakeProject","cannot create directory %s, already existing",dirname);
          gSystem->FreeDirectory(dir);
+         return;
+      }
+      if (gSystem->mkdir(dirname) < 0) {
+         Error("MakeProject","cannot create directory '%s'",dirname);
+         return;
       }
    }
+   if (dir) {
+      gSystem->FreeDirectory(dir);
+   }
+
    Bool_t genreflex = opt.Contains("genreflex");
 
    // we are now ready to generate the classes
@@ -2876,7 +2853,6 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
    }
 
    TString clean_dirname(dirname);
-   if (makepar) clean_dirname.Form("%s/%s", pardir.Data(), parname.Data());
    if (clean_dirname[clean_dirname.Length()-1]=='/') {
       clean_dirname.Remove(clean_dirname.Length()-1);
    } else if (clean_dirname[clean_dirname.Length()-1]=='\\') {
@@ -2886,7 +2862,6 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
       }
    }
    TString subdirname( gSystem->BaseName(clean_dirname) );
-   if (makepar) subdirname = parname;
    if (subdirname == "") {
       Error("MakeProject","Directory name must not be empty.");
       return;
@@ -3038,7 +3013,7 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
    printf("MakeProject has generated %d classes in %s\n",ngener,clean_dirname.Data());
 
    // generate the shared lib
-   if (!opt.Contains("+") && !makepar) {
+   if (!opt.Contains("+")) {
       delete list;
       filelist->Delete();
       delete filelist;
@@ -3047,29 +3022,27 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
 
    // Makefiles files
    FILE *fpMAKE = nullptr;
-   if (!makepar) {
-      // Create the MAKEP file by looping on all *.h files
-      // delete MAKEP if it already exists
+   // Create the MAKEP file by looping on all *.h files
+   // delete MAKEP if it already exists
 #ifdef WIN32
-      path.Form("%s/makep.cmd",clean_dirname.Data());
+   path.Form("%s/makep.cmd",clean_dirname.Data());
 #else
-      path.Form("%s/MAKEP",clean_dirname.Data());
+   path.Form("%s/MAKEP",clean_dirname.Data());
 #endif
 #ifdef R__WINGCC
-      fpMAKE = fopen(path,"wb");
+   fpMAKE = fopen(path,"wb");
 #else
-      fpMAKE = fopen(path,"w");
+   fpMAKE = fopen(path,"w");
 #endif
-      if (!fpMAKE) {
-         Error("MakeProject", "cannot open file %s", path.Data());
-         delete list;
-         filelist->Delete();
-         delete filelist;
-         return;
-      }
+   if (!fpMAKE) {
+      Error("MakeProject", "cannot open file %s", path.Data());
+      delete list;
+      filelist->Delete();
+      delete filelist;
+      return;
    }
 
-   // Add rootcint/genreflex statement generating ProjectDict.cxx
+   // Add rootcling/genreflex statement generating ProjectDict.cxx
    FILE *ifp = nullptr;
    path.Form("%s/%sProjectInstances.h",clean_dirname.Data(),subdirname.Data());
 #ifdef R__WINGCC
@@ -3086,15 +3059,11 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
       return;
    }
 
-   if (!makepar) {
-      if (genreflex) {
-         fprintf(fpMAKE,"genreflex %sProjectHeaders.h -o %sProjectDict.cxx --comments --iocomments %s ",subdirname.Data(),subdirname.Data(),gSystem->GetIncludePath());
-         path.Form("%s/%sSelection.xml",clean_dirname.Data(),subdirname.Data());
-      } else {
-         fprintf(fpMAKE,"rootcint -v1 -f %sProjectDict.cxx %s ", subdirname.Data(), gSystem->GetIncludePath());
-         path.Form("%s/%sLinkDef.h",clean_dirname.Data(),subdirname.Data());
-      }
+   if (genreflex) {
+      fprintf(fpMAKE,"genreflex %sProjectHeaders.h -o %sProjectDict.cxx --comments --iocomments %s ",subdirname.Data(),subdirname.Data(),gSystem->GetIncludePath());
+      path.Form("%s/%sSelection.xml",clean_dirname.Data(),subdirname.Data());
    } else {
+      fprintf(fpMAKE,"rootcling -v1 -f %sProjectDict.cxx %s ", subdirname.Data(), gSystem->GetIncludePath());
       path.Form("%s/%sLinkDef.h",clean_dirname.Data(),subdirname.Data());
    }
 
@@ -3118,7 +3087,7 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
       fprintf(fp,"<lcgdict>\n");
       fprintf(fp,"\n");
    } else {
-      fprintf(fp,"#ifdef __CINT__\n");
+      fprintf(fp,"#ifdef __CLING__\n");
       fprintf(fp,"\n");
    }
 
@@ -3268,108 +3237,52 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
    fclose(fp);
    fclose(ifp);
 
-   if (!makepar) {
-      // add compilation line
-      TString sdirname(subdirname);
+   // add compilation line
+   TString sdirname(subdirname);
 
-      TString cmd = gSystem->GetMakeSharedLib();
-      TString sources = TString::Format("%sProjectSource.cxx ", sdirname.Data());
-      cmd.ReplaceAll("$SourceFiles",sources.Data());
-      TString object = TString::Format("%sProjectSource.", sdirname.Data());
-      object.Append( gSystem->GetObjExt() );
-      cmd.ReplaceAll("$ObjectFiles", object.Data());
-      cmd.ReplaceAll("$IncludePath",TString(gSystem->GetIncludePath()) + " -I" + clean_dirname.Data());
-      cmd.ReplaceAll("$SharedLib",sdirname+"."+gSystem->GetSoExt());
-      cmd.ReplaceAll("$LinkedLibs",gSystem->GetLibraries("","SDL"));
-      cmd.ReplaceAll("$LibName",sdirname);
-      cmd.ReplaceAll("$BuildDir",".");
-      TString sOpt;
-      TString rootbuild = ROOTBUILD;
-      if (rootbuild.Index("debug",0,TString::kIgnoreCase)==kNPOS) {
-         sOpt = gSystem->GetFlagsOpt();
-      } else {
-         sOpt = gSystem->GetFlagsDebug();
-      }
-      cmd.ReplaceAll("$Opt", sOpt);
-
-      if (genreflex) {
-         fprintf(fpMAKE,"-s %sSelection.xml \n",subdirname.Data());
-      } else {
-         fprintf(fpMAKE,"%sProjectHeaders.h ",subdirname.Data());
-         fprintf(fpMAKE,"%sLinkDef.h \n",subdirname.Data());
-      }
-
-      fprintf(fpMAKE,"%s\n",cmd.Data());
-
-      printf("%s/MAKEP file has been generated\n", clean_dirname.Data());
-
-      fclose(fpMAKE);
-
+   TString cmd = gSystem->GetMakeSharedLib();
+   TString sources = TString::Format("%sProjectSource.cxx ", sdirname.Data());
+   cmd.ReplaceAll("$SourceFiles",sources.Data());
+   TString object = TString::Format("%sProjectSource.", sdirname.Data());
+   object.Append( gSystem->GetObjExt() );
+   cmd.ReplaceAll("$ObjectFiles", object.Data());
+   cmd.ReplaceAll("$IncludePath",TString(gSystem->GetIncludePath()) + " -I" + clean_dirname.Data());
+   cmd.ReplaceAll("$SharedLib",sdirname+"."+gSystem->GetSoExt());
+   cmd.ReplaceAll("$LinkedLibs",gSystem->GetLibraries("","SDL"));
+   cmd.ReplaceAll("$LibName",sdirname);
+   cmd.ReplaceAll("$BuildDir",".");
+   cmd.ReplaceAll("$RPath", "-Wl,-rpath," + gROOT->GetSharedLibDir());
+   TString sOpt;
+   TString rootbuild = ROOTBUILD;
+   if (rootbuild.Index("debug",0,TString::kIgnoreCase)==kNPOS) {
+      sOpt = gSystem->GetFlagsOpt();
    } else {
-
-      // Create the Makefile
-      TString filemake = TString::Format("%s/Makefile", clean_dirname.Data());
-      if (MakeProjectParMake(parname, filemake.Data()) != 0) {
-         Error("MakeProject", "problems creating PAR make file '%s'", filemake.Data());
-         delete list;
-         filelist->Delete();
-         delete filelist;
-         return;
-      }
-      // Get Makefile.arch
-      TString mkarchsrc = TString::Format("%s/Makefile.arch", TROOT::GetEtcDir().Data());
-      if (gSystem->ExpandPathName(mkarchsrc))
-         Warning("MakeProject", "problems expanding '%s'", mkarchsrc.Data());
-      TString mkarchdst = TString::Format("%s/Makefile.arch", clean_dirname.Data());
-      if (gSystem->CopyFile(mkarchsrc.Data(), mkarchdst.Data(), kTRUE) != 0) {
-         Error("MakeProject", "problems retrieving '%s' to '%s'", mkarchsrc.Data(), mkarchdst.Data());
-         delete list;
-         filelist->Delete();
-         delete filelist;
-         return;
-      }
-      // Create the Makefile
-      TString proofinf = TString::Format("%s/PROOF-INF", clean_dirname.Data());
-      if (MakeProjectParProofInf(parname, proofinf.Data()) != 0) {
-         Error("MakeProject", "problems creating BUILD.sh and/or SETUP.C under '%s'", proofinf.Data());
-         delete list;
-         filelist->Delete();
-         delete filelist;
-         return;
-      }
-
-      // Make sure BUILD.sh is executable and create SETUP.C
-      TString cmod = TString::Format("chmod +x %s/PROOF-INF/BUILD.sh", clean_dirname.Data());
-#ifndef WIN32
-      gSystem->Exec(cmod.Data());
-#else
-      // not really needed for Windows but it would work both both Unix and NT
-      chmod(cmod.Data(), 00700);
+      sOpt = gSystem->GetFlagsDebug();
+   }
+#if defined(_MSC_VER) && defined(_DEBUG)
+   // if ROOT is build in debug mode, ACLiC must also build in debug mode
+   // for compatibility reasons
+   sOpt = gSystem->GetFlagsDebug();
 #endif
-      Printf("Files Makefile, Makefile.arch, PROOF-INF/BUILD.sh and"
-             " PROOF-INF/SETUP.C have been generated under '%s'", clean_dirname.Data());
+   cmd.ReplaceAll("$Opt", sOpt);
 
-      // Generate the PAR file, if not Windows
-#ifndef WIN32
-      TString curdir = gSystem->WorkingDirectory();
-      if (gSystem->ChangeDirectory(pardir)) {
-         TString cmd = TString::Format("tar czvf %s.par %s", parname.Data(), parname.Data());
-         gSystem->Exec(cmd.Data());
-         if (gSystem->ChangeDirectory(curdir)) {
-            Info("MakeProject", "PAR file %s.par generated", clean_dirname.Data());
-         } else {
-            Warning("MakeProject", "problems changing directory back to '%s'", curdir.Data());
-         }
-      } else {
-         Error("MakeProject", "problems changing directory to '%s' - skipping PAR file generation", pardir.Data());
-      }
-#else
-      Warning("MakeProject", "on Windows systems the PAR file cannot be generated out of the package directory!");
-#endif
+   if (genreflex) {
+      fprintf(fpMAKE,"-s %sSelection.xml \n",subdirname.Data());
+   } else {
+      fprintf(fpMAKE,"%sProjectHeaders.h ",subdirname.Data());
+      fprintf(fpMAKE,"%sLinkDef.h \n",subdirname.Data());
    }
 
+   fprintf(fpMAKE,"%s\n",cmd.Data());
 
-   if (!makepar && !opt.Contains("nocompilation")) {
+   printf("%s/MAKEP file has been generated\n", clean_dirname.Data());
+
+   fclose(fpMAKE);
+
+   // Here we preserve the "nocompilation" option in case it's in use somewhere,
+   // even if the documentation describes the "nocompile" option. See #9215
+   const auto noCompile = opt.Contains("nocompile") || opt.Contains("nocompilation");
+   if (!noCompile) {
       // now execute the generated script compiling and generating the shared lib
       path = gSystem->WorkingDirectory();
       gSystem->ChangeDirectory(clean_dirname.Data());
@@ -3395,245 +3308,6 @@ void TFile::MakeProject(const char *dirname, const char * /*classes*/,
    delete list;
    filelist->Delete();
    delete filelist;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Create makefile at 'filemake' for PAR package 'pack'.
-///
-/// Called by MakeProject when option 'par' is given.
-/// Return 0 on success, -1 on error.
-
-Int_t TFile::MakeProjectParMake(const char *pack, const char *filemake)
-{
-   // Output file path must be defined
-   if (!filemake || (filemake && strlen(filemake) <= 0)) {
-      Error("MakeProjectParMake", "path for output file undefined!");
-      return -1;
-   }
-
-   // Package name must be defined
-   if (!pack || (pack && strlen(pack) <= 0)) {
-      Error("MakeProjectParMake", "package name undefined!");
-      return -1;
-   }
-
-#ifdef R__WINGCC
-   FILE *fmk = fopen(filemake, "wb");
-#else
-   FILE *fmk = fopen(filemake, "w");
-#endif
-   if (!fmk) {
-      Error("MakeProjectParMake", "cannot create file '%s' (errno: %d)", filemake, TSystem::GetErrno());
-      return -1;
-   }
-
-   // Fill the file now
-   fprintf(fmk, "# Makefile for the ROOT test programs.\n");
-   fprintf(fmk, "# This Makefile shows how to compile and link applications\n");
-   fprintf(fmk, "# using the ROOT libraries on all supported platforms.\n");
-   fprintf(fmk, "#\n");
-   fprintf(fmk, "# Copyright (c) 2000 Rene Brun and Fons Rademakers\n");
-   fprintf(fmk, "#\n");
-   fprintf(fmk, "# Author: this makefile has been automatically generated via TFile::MakeProject\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "include Makefile.arch\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "#------------------------------------------------------------------------------\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "PACKO        = %sProjectSource.$(ObjSuf)\n", pack);
-   fprintf(fmk, "PACKS        = %sProjectSource.$(SrcSuf) %sProjectDict.$(SrcSuf)\n", pack, pack);
-   fprintf(fmk, "PACKSO       = lib%s.$(DllSuf)\n", pack);
-   fprintf(fmk, "\n");
-   fprintf(fmk, "ifeq ($(PLATFORM),win32)\n");
-   fprintf(fmk, "PACKLIB      = lib%s.lib\n", pack);
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "PACKLIB      = $(PACKSO)\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "OBJS          = $(PACKO)\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "PROGRAMS      =\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "#------------------------------------------------------------------------------\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, ".SUFFIXES: .$(SrcSuf) .$(ObjSuf) .$(DllSuf)\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "all:            $(PACKLIB)\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "$(PACKSO):     $(PACKO)\n");
-   fprintf(fmk, "ifeq ($(ARCH),aix)\n");
-   fprintf(fmk, "\t\t/usr/ibmcxx/bin/makeC++SharedLib $(OutPutOpt) $@ $(LIBS) -p 0 $^\n");
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "ifeq ($(ARCH),aix5)\n");
-   fprintf(fmk, "\t\t/usr/vacpp/bin/makeC++SharedLib $(OutPutOpt) $@ $(LIBS) -p 0 $^\n");
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "ifeq ($(PLATFORM),macosx)\n");
-   fprintf(fmk, "# We need to make both the .dylib and the .so\n");
-   fprintf(fmk, "\t\t$(LD) $(SOFLAGS)$@ $(LDFLAGS) $^ $(OutPutOpt) $@ $(LIBS)\n");
-   fprintf(fmk, "ifneq ($(subst $(MACOSX_MINOR),,1234),1234)\n");
-   fprintf(fmk, "ifeq ($(MACOSX_MINOR),4)\n");
-   fprintf(fmk, "\t\tln -sf $@ $(subst .$(DllSuf),.so,$@)\n");
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "\t\t$(LD) -bundle -undefined $(UNDEFOPT) $(LDFLAGS) $^ \\\n");
-   fprintf(fmk, "\t\t   $(OutPutOpt) $(subst .$(DllSuf),.so,$@)\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "ifeq ($(PLATFORM),win32)\n");
-   fprintf(fmk, "\t\tbindexplib $* $^ > $*.def\n");
-   fprintf(fmk, "\t\tlib -nologo -MACHINE:IX86 $^ -def:$*.def \\\n");
-   fprintf(fmk, "\t\t   $(OutPutOpt)$(PACKLIB)\n");
-   fprintf(fmk, "\t\t$(LD) $(SOFLAGS) $(LDFLAGS) $^ $*.exp $(LIBS) \\\n");
-   fprintf(fmk, "\t\t   $(OutPutOpt)$@\n");
-   fprintf(fmk, "else\n");
-   fprintf(fmk, "\t\t$(LD) $(SOFLAGS) $(LDFLAGS) $^ $(OutPutOpt) $@ $(LIBS) $(EXPLLINKLIBS)\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "endif\n");
-   fprintf(fmk, "\t\t@echo \"$@ done\"\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "clean:\n");
-   fprintf(fmk, "\t\t@rm -f $(OBJS) core\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "distclean:      clean\n");
-   fprintf(fmk, "\t\t@rm -f $(PROGRAMS) $(PACKSO) $(PACKLIB) *Dict.* *.def *.exp \\\n");
-   fprintf(fmk, "\t\t   *.so *.lib *.dll *.d *.log .def so_locations\n");
-   fprintf(fmk, "\t\t@rm -rf cxx_repository\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "# Dependencies\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, "%sProjectSource.$(ObjSuf): %sProjectHeaders.h %sLinkDef.h %sProjectDict.$(SrcSuf)\n", pack, pack, pack, pack);
-   fprintf(fmk, "\n");
-   fprintf(fmk, "%sProjectDict.$(SrcSuf): %sProjectHeaders.h %sLinkDef.h\n", pack, pack, pack);
-   fprintf(fmk, "\t\t@echo \"Generating dictionary $@...\"\n");
-   fprintf(fmk, "\t\t@rootcint -f $@ $^\n");
-   fprintf(fmk, "\n");
-   fprintf(fmk, ".$(SrcSuf).$(ObjSuf):\n");
-   fprintf(fmk, "\t\t$(CXX) $(CXXFLAGS) -c $<\n");
-   fprintf(fmk, "\n");
-
-   // Close the file
-   fclose(fmk);
-
-   // Done
-   return 0;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Create BUILD.sh and SETUP.C under 'proofinf' for PAR package 'pack'.
-/// Called by MakeProject when option 'par' is given.
-/// Return 0 on success, -1 on error.
-
-Int_t TFile::MakeProjectParProofInf(const char *pack, const char *proofinf)
-{
-   // Output directory path must be defined ...
-   if (!proofinf || (proofinf && strlen(proofinf) <= 0)) {
-      Error("MakeProjectParProofInf", "directory path undefined!");
-      return -1;
-   }
-
-   // ... and exist and be a directory
-   Int_t rcst = 0;
-   FileStat_t st;
-   if ((rcst = gSystem->GetPathInfo(proofinf, st)) != 0 || !R_ISDIR(st.fMode)) {
-      Error("MakeProjectParProofInf", "path '%s' %s", proofinf,
-                       ((rcst == 0) ? "is not a directory" : "does not exist"));
-      return -1;
-   }
-
-   // Package name must be defined
-   if (!pack || (pack && strlen(pack) <= 0)) {
-      Error("MakeProjectParProofInf", "package name undefined!");
-      return -1;
-   }
-
-   TString path;
-
-   // The BUILD.sh first
-   path.Form("%s/BUILD.sh", proofinf);
-#ifdef R__WINGCC
-   FILE *f = fopen(path.Data(), "wb");
-#else
-   FILE *f = fopen(path.Data(), "w");
-#endif
-   if (!f) {
-      Error("MakeProjectParProofInf", "cannot create file '%s' (errno: %d)",
-                                      path.Data(), TSystem::GetErrno());
-      return -1;
-   }
-
-   fprintf(f, "#! /bin/sh\n");
-   fprintf(f, "# Build libEvent library.\n");
-   fprintf(f, "\n");
-   fprintf(f, "#\n");
-   fprintf(f, "# The environment variables ROOTPROOFLITE and ROOTPROOFCLIENT can be used to\n");
-   fprintf(f, "# adapt the script to the calling environment\n");
-   fprintf(f, "#\n");
-   fprintf(f, "# if test ! \"x$ROOTPROOFLITE\" = \"x\"; then\n");
-   fprintf(f, "#    echo \"event-BUILD: PROOF-Lite node (session has $ROOTPROOFLITE workers)\"\n");
-   fprintf(f, "# elif test ! \"x$ROOTPROOFCLIENT\" = \"x\"; then\n");
-   fprintf(f, "#    echo \"event-BUILD: PROOF client\"\n");
-   fprintf(f, "# else\n");
-   fprintf(f, "#    echo \"event-BUILD: standard PROOF node\"\n");
-   fprintf(f, "# fi\n");
-   fprintf(f, "\n");
-   fprintf(f, "if [ \"\" = \"clean\" ]; then\n");
-   fprintf(f, "   make distclean\n");
-   fprintf(f, "   exit 0\n");
-   fprintf(f, "fi\n");
-   fprintf(f, "\n");
-   fprintf(f, "make\n");
-   fprintf(f, "rc=$?\n");
-   fprintf(f, "echo \"rc=$?\"\n");
-   fprintf(f, "if [ $? != \"0\" ] ; then\n");
-   fprintf(f, "   exit 1\n");
-   fprintf(f, "fi\n");
-   fprintf(f, "exit 0\n");
-
-   // Close the file
-   fclose(f);
-
-   // Then SETUP.C
-   path.Form("%s/SETUP.C", proofinf);
-#ifdef R__WINGCC
-   f = fopen(path.Data(), "wb");
-#else
-   f = fopen(path.Data(), "w");
-#endif
-   if (!f) {
-      Error("MakeProjectParProofInf", "cannot create file '%s' (errno: %d)",
-                                      path.Data(), TSystem::GetErrno());
-      return -1;
-   }
-
-   fprintf(f, "Int_t SETUP()\n");
-   fprintf(f, "{\n");
-   fprintf(f, "\n");
-   fprintf(f, "//\n");
-   fprintf(f, "// The environment variables ROOTPROOFLITE and ROOTPROOFCLIENT can be used to\n");
-   fprintf(f, "// adapt the macro to the calling environment\n");
-   fprintf(f, "//\n");
-   fprintf(f, "//   if (gSystem->Getenv(\"ROOTPROOFLITE\")) {\n");
-   fprintf(f, "//      Printf(\"event-SETUP: PROOF-Lite node (session has %%s workers)\",\n");
-   fprintf(f, "//                                   gSystem->Getenv(\"ROOTPROOFLITE\"));\n");
-   fprintf(f, "//   } else if (gSystem->Getenv(\"ROOTPROOFCLIENT\")) {\n");
-   fprintf(f, "//      Printf(\"event-SETUP: PROOF client\");\n");
-   fprintf(f, "//   } else {\n");
-   fprintf(f, "//      Printf(\"event-SETUP: standard PROOF node\");\n");
-   fprintf(f, "//   }\n");
-   fprintf(f, "\n");
-   fprintf(f, "   if (gSystem->Load(\"lib%s\") == -1)\n", pack);
-   fprintf(f, "      return -1;\n");
-   fprintf(f, "   return 0;\n");
-   fprintf(f, "}\n");
-   fprintf(f, "\n");
-
-   // Close the file
-   fclose(f);
-
-   // Done
-   return 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -4094,22 +3768,22 @@ TFile *TFile::OpenFromCache(const char *name, Option_t *, const char *ftitle,
 /// Create / open a file
 ///
 /// The type of the file can be either a
-/// TFile, TNetFile, TWebFile or any TFile derived class for which an
+/// TFile or any TFile derived class for which an
 /// plugin library handler has been registered with the plugin manager
 /// (for the plugin manager see the TPluginManager class). The returned
 /// type of TFile depends on the file name specified by 'url'.
 /// If 'url' is a '|'-separated list of file URLs, the 'URLs' are tried
 /// sequentially in the specified order until a successful open.
-/// If the file starts with "root:", "roots:" or "rootk:" a TNetFile object
-/// will be returned, with "http:" a TWebFile, with "file:" a local TFile,
+/// If the file starts with "root:", "roots:" or "rootk:" an XRootD-backed file
+/// will be returned, with "http:" a curl-based file, with "file:" a local TFile,
 /// etc. (see the list of TFile plugin handlers in $ROOTSYS/etc/system.rootrc
 /// for regular expressions that will be checked) and as last a local file will
 /// be tried.
-/// Before opening a file via TNetFile a check is made to see if the URL
+/// Before opening a file via a remote API, a check is made to see if the URL
 /// specifies a local file. If that is the case the file will be opened
 /// via a normal TFile. To force the opening of a local file via a
-/// TNetFile use either TNetFile directly or specify as host "localhost".
-/// The netopt argument is only used by TNetFile. For the meaning of the
+/// specify as host "localhost".
+/// The netopt argument is not used, any more. For the meaning of the
 /// options and other arguments see the constructors of the individual
 /// file classes. In case of error, it returns a nullptr.
 ///
@@ -4144,39 +3818,22 @@ TFile *TFile::Open(const char *url, Option_t *options, const char *ftitle,
    TString expandedUrl(url);
    gSystem->ExpandPathName(expandedUrl);
 
-#ifdef R__UNIX
-   // If URL is a file on an EOS FUSE mount, attempt redirection to XRootD protocol.
-   if (gEnv->GetValue("TFile.CrossProtocolRedirects", 1) == 1) {
-      TUrl fileurl(expandedUrl, /* default is file */ kTRUE);
-      if (strcmp(fileurl.GetProtocol(), "file") == 0) {
-         ssize_t len = getxattr(fileurl.GetFile(), "eos.url.xroot", nullptr, 0);
-         if (len > 0) {
-            std::string xurl(len, 0);
-            std::string fileNameFromUrl{fileurl.GetFile()};
-            if (getxattr(fileNameFromUrl.c_str(), "eos.url.xroot", &xurl[0], len) == len) {
-               // Sometimes the `getxattr` call may return an invalid URL due
-               // to the POSIX attribute not being yet completely filled by EOS.
-               if (auto baseName = fileNameFromUrl.substr(fileNameFromUrl.find_last_of("/") + 1);
-                   std::equal(baseName.crbegin(), baseName.crend(), xurl.crbegin())) {
-                  if ((f = TFile::Open(xurl.c_str(), options, ftitle, compress, netopt))) {
-                     if (!f->IsZombie()) {
-                        return f;
-                     } else {
-                        delete f;
-                        f = nullptr;
-                     }
-                  }
-               }
-            }
+   if (auto xurl = ROOT::Internal::GetEOSRedirectedXRootURL(expandedUrl)) {
+      if ((f = TFile::Open(xurl->c_str(), options, ftitle, compress, netopt))) {
+         if (!f->IsZombie()) {
+            return f;
+         } else {
+            delete f;
+            f = nullptr;
          }
       }
    }
-#endif
 
    // If a timeout has been specified extract the value and try to apply it (it requires
    // support for asynchronous open, though; the following is completely transparent if
    // such support if not available for the required protocol)
    TString opts(options);
+   opts.ToUpper();
    Int_t ito = opts.Index("TIMEOUT=");
    if (ito != kNPOS) {
       TString sto = opts(ito + std::char_traits<char>::length("TIMEOUT="), opts.Length());
@@ -4248,7 +3905,8 @@ TFile *TFile::Open(const char *url, Option_t *options, const char *ftitle,
 
       // check if we read through a file cache
       if (!strcasecmp(option, "CACHEREAD") ||
-         ((!strcasecmp(option,"READ") || !option[0]) && fgCacheFileForce)) {
+          ((!strcasecmp(option, "READ") || !strcasecmp(option, "READ_WITHOUT_GLOBALREGISTRATION") || !option[0]) &&
+           fgCacheFileForce)) {
          // Try opening the file from the cache
          if ((f = TFile::OpenFromCache(n, option, ftitle, compress, netopt)))
             return f;
@@ -4295,8 +3953,10 @@ TFile *TFile::Open(const char *url, Option_t *options, const char *ftitle,
 
             // Network files
             if ((h = gROOT->GetPluginManager()->FindHandler("TFile", name))) {
-               if (h->LoadPlugin() == -1)
+               if (h->LoadPlugin() == -1) {
+                  ::Error("TFile::Open", "Failed to load plugin %s", name.Data());
                   return nullptr;
+               }
                f = (TFile*) h->ExecPlugin(5, name.Data(), option, ftitle, compress, netopt);
             }
 
@@ -4304,8 +3964,10 @@ TFile *TFile::Open(const char *url, Option_t *options, const char *ftitle,
 
             // Web files
             if ((h = gROOT->GetPluginManager()->FindHandler("TFile", name))) {
-               if (h->LoadPlugin() == -1)
+               if (h->LoadPlugin() == -1) {
+                  ::Error("TFile::Open", "Failed to load plugin %s", name.Data());
                   return nullptr;
+               }
                f = (TFile*) h->ExecPlugin(2, name.Data(), option);
             }
 
@@ -4323,13 +3985,11 @@ TFile *TFile::Open(const char *url, Option_t *options, const char *ftitle,
 
             // no recognized specification: try the plugin manager
             if ((h = gROOT->GetPluginManager()->FindHandler("TFile", name.Data()))) {
-               if (h->LoadPlugin() == -1)
+               if (h->LoadPlugin() == -1) {
+                  ::Error("TFile::Open", "Failed to load plugin %s", name.Data());
                   return nullptr;
-               TClass *cl = TClass::GetClass(h->GetClass());
-               if (cl && cl->InheritsFrom("TNetFile"))
-                  f = (TFile*) h->ExecPlugin(5, name.Data(), option, ftitle, compress, netopt);
-               else
-                  f = (TFile*) h->ExecPlugin(4, name.Data(), option, ftitle, compress);
+               }
+               f = (TFile *)h->ExecPlugin(4, name.Data(), option, ftitle, compress);
             } else {
                // Just try to open it locally but via TFile::Open, so that we pick-up the correct
                // plug-in in the case file name contains information about a special backend (e.g.)
@@ -4755,7 +4415,7 @@ Bool_t TFile::ShrinkCacheFileDir(Long64_t shrinksize, Long_t cleanupinterval)
    cmd.Form("perl -e 'my $cachepath = \"%s\"; my $cachesize = %lld;my $findcommand=\"find $cachepath -type f -exec stat -c \\\"\\%%x::\\%%n::\\%%s\\\" \\{\\} \\\\\\;\";my $totalsize=0;open FIND, \"$findcommand | sort -k 1 |\";while (<FIND>) { my ($accesstime, $filename, $filesize) = split \"::\",$_; $totalsize += $filesize;if ($totalsize > $cachesize) {if ( ( -e \"${filename}.ROOT.cachefile\" ) || ( -e \"${filename}\" ) ) {unlink \"$filename.ROOT.cachefile\";unlink \"$filename\";}}}close FIND;' ", fgCacheFileDir.Data(),shrinksize);
 #endif
 
-   tagfile->WriteBuffer(cmd, 4096);
+   tagfile->WriteBuffer(cmd, cmd.Sizeof());
    delete tagfile;
 
    if ((gSystem->Exec(cmd)) != 0) {
@@ -4911,8 +4571,9 @@ TFile::EFileType TFile::GetType(const char *name, Option_t *option, TString *pre
             }
             // If option "READ" test existence and access
             TString opt = option;
+            opt.ToUpper();
             Bool_t read = (opt.IsNull() ||
-                          !opt.CompareTo("READ", TString::kIgnoreCase)) ? kTRUE : kFALSE;
+                          opt == "READ") ? kTRUE : kFALSE;
             if (read) {
                TString fn = TUrl(lfname).GetFile();
                if (!gSystem->ExpandPathName(fn)) {
@@ -5048,7 +4709,7 @@ void TFile::CpProgress(Long64_t bytesread, Long64_t size, TStopwatch &watch)
 /// Allows to copy this file to the dst URL. Returns kTRUE in case of success,
 /// kFALSE otherwise.
 
-Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t buffersize)
+Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t bufsize)
 {
    Bool_t rmdestiferror = kFALSE;
    TStopwatch watch;
@@ -5059,17 +4720,12 @@ Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t buffersize)
    TString oopt = "RECREATE";
    TString ourl = dURL.GetUrl();
 
-   // Files will be open in RAW mode
-   TString raw = "filetype=raw";
-
    // Set optimization options for the destination file
    TString opt = dURL.GetOptions();
-   if (opt != "") opt += "&";
-   opt += raw;
-
-   // AliEn files need to know where the source file is
-   if (!strcmp(dURL.GetProtocol(), "alien"))
-      opt += TString::Format("&source=%s", GetName());
+   if (opt != "")
+      opt += "&";
+   // Files will be open in RAW mode
+   opt += "filetype=raw";
 
    dURL.SetOptions(opt);
 
@@ -5103,7 +4759,7 @@ Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t buffersize)
    sfile->Seek(0);
    dfile->Seek(0);
 
-   copybuffer = new char[buffersize];
+   copybuffer = new char[bufsize];
    if (!copybuffer) {
       ::Error("TFile::Cp", "cannot allocate the copy buffer");
       goto copyout;
@@ -5125,8 +4781,8 @@ Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t buffersize)
       Long64_t b1 = sfile->GetBytesRead() - b00;
 
       Long64_t readsize;
-      if (filesize - b1 > (Long64_t)buffersize) {
-         readsize = buffersize;
+      if (filesize - b1 > (Long64_t)bufsize) {
+         readsize = bufsize;
       } else {
          readsize = filesize - b1;
       }
@@ -5151,7 +4807,7 @@ Bool_t TFile::Cp(const char *dst, Bool_t progressbar, UInt_t buffersize)
          goto copyout;
       }
       totalread += read;
-   } while (read == (Long64_t)buffersize);
+   } while (read == (Long64_t)bufsize);
 
    if (progressbar) {
       CpProgress(totalread, filesize,watch);
@@ -5180,23 +4836,9 @@ copyout:
 /// kFALSE otherwise.
 
 Bool_t TFile::Cp(const char *src, const char *dst, Bool_t progressbar,
-                 UInt_t buffersize)
+                 UInt_t bufsize)
 {
    TUrl sURL(src, kTRUE);
-
-   // Files will be open in RAW mode
-   TString raw = "filetype=raw";
-
-   // Set optimization options for the source file
-   TString opt = sURL.GetOptions();
-   if (opt != "") opt += "&";
-   opt += raw;
-   // Netx-related options:
-   //    cachesz = 4*buffersize     -> 4 buffers as peak mem usage
-   //    readaheadsz = 2*buffersize -> Keep at max 4*buffersize bytes outstanding when reading
-   //    rmpolicy = 1               -> Remove from the cache the blk with the least offset
-   opt += TString::Format("&cachesz=%d&readaheadsz=%d&rmpolicy=1", 4*buffersize, 2*buffersize);
-   sURL.SetOptions(opt);
 
    TFile *sfile = nullptr;
 
@@ -5206,7 +4848,7 @@ Bool_t TFile::Cp(const char *src, const char *dst, Bool_t progressbar,
    if (!(sfile = TFile::Open(sURL.GetUrl(), "READ"))) {
       ::Error("TFile::Cp", "cannot open source file %s", src);
    } else {
-      success = sfile->Cp(dst, progressbar, buffersize);
+      success = sfile->Cp(dst, progressbar, bufsize);
    }
 
    if (sfile) {

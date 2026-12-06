@@ -23,11 +23,10 @@ Abstract interface for integrators of real-valued
 functions that implement the RooAbsFunc interface.
 **/
 
-#include "Riostream.h"
-
 #include "RooAbsIntegrator.h"
 #include "RooMsgService.h"
-#include "TClass.h"
+
+#include <ostream>
 
 using std::endl;
 
@@ -54,7 +53,7 @@ double RooAbsIntegrator::calculate(const double *yvec)
   double ret = integral(yvec) ;
   integrand()->restoreXVec() ;
 
-  oocxcoutD(static_cast<TObject*>(nullptr), NumIntegration) << "RooAbsIntegrator::calculate(" << _function->getName() << ") number of function calls = " << integrand()->numCall()<<", result  = "<<ret << std::endl ;
+  oocxcoutD(static_cast<TObject*>(nullptr), NumericIntegration) << "RooAbsIntegrator::calculate(" << _function->getName() << ") number of function calls = " << integrand()->numCall()<<", result  = "<<ret << std::endl ;
   return ret ;
 }
 

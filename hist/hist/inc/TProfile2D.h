@@ -29,6 +29,8 @@ class TProfile2D : public TH2D {
 public:
    friend class TProfileHelper;
    friend class TH1Merger;
+   template <typename T>
+   friend T ROOT::Internal::Slice(const T &histo, std::vector<Int_t> &args);
 
 protected:
    TArrayD     fBinEntries;       ///< Number of entries per bin
@@ -95,6 +97,7 @@ public:
    static  void      Approximate(Bool_t approx=kTRUE);
    void              BuildOptions(Double_t zmin, Double_t zmax, Option_t *option);
    Int_t     BufferEmpty(Int_t action=0) override;
+   Double_t  Chi2Test(const TH1* h2, Option_t *option = "WW", Double_t *res = nullptr) const override;
    void      Copy(TObject &hnew) const override;
    Bool_t    Divide(TF1 *h1, Double_t c1=1) override;
    Bool_t    Divide(const TH1 *h1) override;
@@ -136,7 +139,7 @@ public:
    TProfile         *ProfileY(const char *name="_pfy", Int_t firstxbin=0, Int_t lastxbin=-1, Option_t *option="") const;   // *MENU*
    void      PutStats(Double_t *stats) override;
    void      Reset(Option_t *option="") override;
-   TProfile2D *Rebin2D(Int_t nxgroup=2, Int_t nygroup=2, const char *newname="") override;
+   TProfile2D *Rebin2D(Int_t nxgroup=2, Int_t nygroup=2, const char *newname="", const Double_t *xbins=nullptr, const Double_t *ybins=nullptr) override;
    TProfile2D *RebinX(Int_t ngroup=2, const char *newname="") override;
    TProfile2D *RebinY(Int_t ngroup=2, const char *newname="") override;
    void      SavePrimitive(std::ostream &out, Option_t *option = "") override;
@@ -145,7 +148,7 @@ public:
    void      SetBins(Int_t nbinsx, Double_t xmin, Double_t xmax, Int_t nbinsy, Double_t ymin, Double_t ymax) override;
    void      SetBins(Int_t nx, const Double_t *xBins, Int_t ny, const Double_t *yBins) override;
    void      SetBinsLength(Int_t n=-1) override;
-   void      SetBuffer(Int_t buffersize, Option_t *option="") override;
+   void      SetBuffer(Int_t bufsize, Option_t *option="") override;
    virtual void      SetErrorOption(Option_t *option=""); // *MENU*
    void      Sumw2(Bool_t flag = kTRUE) override;
    Double_t GetNumberOfBins() { return fBinEntries.GetSize(); }

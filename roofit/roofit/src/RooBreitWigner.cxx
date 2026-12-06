@@ -22,11 +22,11 @@ Class RooBreitWigner is a RooAbsPdf implementation
 that models a non-relativistic Breit-Wigner shape
 **/
 
-#include "Riostream.h"
 #include <cmath>
 
 #include "RooBreitWigner.h"
 #include "RooRealVar.h"
+#include "RooHelpers.h"
 #include "RooBatchCompute.h"
 
 
@@ -40,6 +40,7 @@ RooBreitWigner::RooBreitWigner(const char *name, const char *title,
   mean("mean","Mean",this,_mean),
   width("width","Width",this,_width)
 {
+   RooHelpers::checkRangeOfParameters(this, {&_width}, 0.);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

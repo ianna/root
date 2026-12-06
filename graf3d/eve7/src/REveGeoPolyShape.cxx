@@ -21,6 +21,7 @@
 
 #include "TBuffer3D.h"
 #include "TBuffer3DTypes.h"
+#define ROOT_CsgOps_cxx
 #include "CsgOps.h"
 
 #include "TGeoBoolNode.h"
@@ -149,33 +150,48 @@ void REveGeoPolyShape::BuildFromShape(TGeoShape *shape, Int_t n_seg)
 
    REveGeoManagerHolder gmgr(REveGeoShape::GetGeoManager(), n_seg);
 
+   if (!shape->MakeBuffer3D())
+   {
+      std::cout << "Shape " << shape->GetName()  << " has empty TBuffer3D\n";
+      return;
+   }
+
    std::unique_ptr<TBuffer3D> b3d(shape->MakeBuffer3D());
 
    SetFromBuff3D(*b3d.get());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Write the render data entries of the tessellated shape into rd:
+///  - `pos`, f32 x 3, role vertex: the vertices;
+///  - `nrm`, f32 x 3, role data: one normal per triangle, written only when
+///    CalculateNormals() made them, see SetAutoCalculateNormals(). These are
+///    face normals, not vertex normals, so they are not a vertex attribute;
+///    the client does not read them;
+///  - `idx`, u32 x 3, role index, primitive triangles: one item per triangle,
+///    its three indices into `pos`, so the entry's count is the triangle count.
+/// All polygons must be triangles, see SetAutoEnforceTriangles().
 
 void REveGeoPolyShape::FillRenderData(REveRenderData &rd)
 {
-   // We know all elements are triangles. Or at least they should be.
+   using RD = REveRenderData;
 
-   rd.Reserve(fVertices.size(), fNormals.size(), 2 + fNbPols * 3);
+   auto &pos = rd.NewEntry("pos", RD::EType::kF32, 3).Role(RD::ERole::kVertex).Reserve(fVertices.size() / 3);
+   for (auto v : fVertices)
+      pos.Push((Float_t)v);
 
-   for (auto &v: fVertices)
-      rd.PushV(v);
+   if (!fNormals.empty()) {
+      auto &nrm = rd.NewEntry("nrm", RD::EType::kF32, 3).Role(RD::ERole::kData).Reserve(fNormals.size() / 3);
+      for (auto n : fNormals)
+         nrm.Push((Float_t)n);
+   }
 
-   for (auto &n: fNormals)
-      rd.PushN(n);
-
-   rd.PushI(REveRenderData::GL_TRIANGLES);
-   rd.PushI(fNbPols);
-
-   // count number of index entries etc
+   auto &idx =
+      rd.NewEntry("idx", RD::EType::kU32, 3).Role(RD::ERole::kIndex).Prim(RD::EPrim::kTriangles).Reserve(fNbPols);
    for (Int_t i = 0, j = 0; i < fNbPols; ++i) {
       assert(fPolyDesc[j] == 3);
 
-      rd.PushI(fPolyDesc[j + 1], fPolyDesc[j + 2], fPolyDesc[j + 3]);
+      idx.Push(&fPolyDesc[j + 1], 3);
       j += 1 + fPolyDesc[j];
    }
 }

@@ -8,9 +8,6 @@
  * For the licensing terms see $ROOTSYS/LICENSE.                         *
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
-#include <cstdlib>
-
-#include "Strlen.h"
 #include "strlcpy.h"
 #include "TDirectory.h"
 #include "TBuffer.h"
@@ -29,7 +26,10 @@
 
 #include "TSpinLockGuard.h"
 
-Bool_t TDirectory::fgAddDirectory = kTRUE;
+#include <algorithm>
+#include <limits>
+#include <cstdlib>
+#include <cstring>
 
 const Int_t  kMaxLen = 2048;
 
@@ -45,7 +45,6 @@ static std::atomic_flag *GetCurrentDirectoryLock()
 Describe directory structure in memory.
 */
 
-ClassImp(TDirectory);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Directory default constructor.
@@ -161,21 +160,18 @@ TDirectory::TContext::~TContext()
    while(fDirectoryWait);
 }
 
+// Mask deprecation warnings to allow for deprecating the fgAddDirectory bit.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 ////////////////////////////////////////////////////////////////////////////////
-/// Sets the flag controlling the automatic add objects like histograms, TGraph2D, etc
-/// in memory
-///
-/// By default (fAddDirectory = kTRUE), these objects are automatically added
-/// to the list of objects in memory.
-/// Note that in the classes like TH1, TGraph2D supporting this facility,
-/// one object can be removed from its support directory
-/// by calling object->SetDirectory(nullptr) or object->SetDirectory(dir) to add it
-/// to the list of objects in the directory dir.
-///
-///  NOTE that this is a static function. To call it, use:
-/// ~~~ {.cpp}
-///     TDirectory::AddDirectory
-/// ~~~
+/// Set the value returned by TDirectory::AddDirectoryStatus().
+/// \deprecated This function is not used in ROOT.
 
 void TDirectory::AddDirectory(Bool_t add)
 {
@@ -183,12 +179,19 @@ void TDirectory::AddDirectory(Bool_t add)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Static function: see TDirectory::AddDirectory for more comments.
+/// Return the value set by TDirectory::AddDirectory.
+/// \deprecated This function is not used in ROOT.
 
 Bool_t TDirectory::AddDirectoryStatus()
 {
    return fgAddDirectory;
 }
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Append object to this directory.
@@ -203,8 +206,10 @@ void TDirectory::Append(TObject *obj, Bool_t replace /* = kFALSE */)
    if (replace && obj->GetName() && obj->GetName()[0]) {
       TObject *old;
       while (nullptr != (old = GetList()->FindObject(obj->GetName()))) {
-         Warning("Append","Replacing existing %s: %s (Potential memory leak).",
-                 obj->IsA()->GetName(),obj->GetName());
+         if (obj != old) {
+            Warning("Append", "Replacing existing %s: %s (Potential memory leak).", obj->IsA()->GetName(),
+                    obj->GetName());
+         }
          ROOT::DirAutoAdd_t func = old->IsA()->GetDirectoryAutoAdd();
          if (func) {
             func(old,nullptr);
@@ -358,7 +363,7 @@ static TBuffer* R__CreateBuffer()
 ///
 /// If autoadd is true and if the object class has a
 /// DirectoryAutoAdd function, it will be called at the end of the
-/// function with the parameter gDirector.  This usually means that
+/// function with the parameter gDirectory.  This usually means that
 /// the object will be appended to the current ROOT directory.
 
 TObject *TDirectory::CloneObject(const TObject *obj, Bool_t autoadd /* = kTRUE */)
@@ -825,34 +830,34 @@ TObject *TDirectory::FindObjectAny(const char *aname) const
 ///                if object is not in memory, try with highest cycle from file
 ///  - foo;1 : get cycle 1 of foo on file
 ///
-///  The retrieved object should in principle derive from TObject.
-///  If not, the function TDirectory::GetObject should be called.
-///  However, this function will still work for a non-TObject, providing that
-///  the calling application cast the return type to the correct type (which
-///  is the actual type of the object).
+/// \note The requested object needs to derive from TObject. Otherwise, a warning will be issued as in
+/// this case the function returns the begin address of the object and if multiple inheritance is in use, the
+/// caller can only reinterpret_cast to the "left" base classes.
+/// In the future, the function will return a nullptr if the underlying type cannot be cast to TObject*.
+/// For these reasons, always prefer the type-safe variant TDirectory::Get<T>(), see next section.
 ///
-///  NOTE:
+///  ### Type-safe variant of `Get`:
 ///
-///  The method GetObject offer better protection and avoid the need
+///  The template method Get<T>() offers better protection and avoids the need
 ///  for any cast:
 /// ~~~ {.cpp}
-///      MyClass *obj;
-///      directory->GetObject("some object",obj);
-///      if (obj) { ... the object exist and inherits from MyClass ... }
+///      MyClass* obj = directory->Get<MyClass>("some object");
+///      if (obj) { ... the object exists and can be cast to MyClass ... }
 /// ~~~
 ///
-///  VERY IMPORTANT NOTE:
-///
+/// ### Very important note about inheritance
 ///  In case the class of this object derives from TObject but not
 ///  as a first inheritance, one must use dynamic_cast<>().
-/// #### Example 1: Normal case:
+///
+/// #### Example 1: Simple case:
 /// ~~~ {.cpp}
 ///      class MyClass : public TObject, public AnotherClass
 /// ~~~
 ///   then on return, one can do:
 /// ~~~ {.cpp}
-///      MyClass *obj = (MyClass*)directory->Get("some object of MyClass");
+///      MyClass *obj = static_cast<MyClass*>(directory->Get("some object of MyClass"));
 /// ~~~
+///
 /// #### Example 2: Special case:
 /// ~~~ {.cpp}
 ///      class MyClass : public AnotherClass, public TObject

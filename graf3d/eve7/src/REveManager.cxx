@@ -11,6 +11,7 @@
 
 #include <ROOT/REveManager.hxx>
 
+#include <ROOT/REveCamera.hxx>
 #include <ROOT/REveUtil.hxx>
 #include <ROOT/REveSelection.hxx>
 #include <ROOT/REveViewer.hxx>
@@ -22,6 +23,7 @@
 #include <ROOT/REveSystem.hxx>
 #include <ROOT/RWebWindowsManager.hxx>
 #include <ROOT/REveGeoTopNode.hxx>
+#include <ROOT/REveText.hxx>
 
 #include "TGeoManager.h"
 #include "TGeoMatrix.h"
@@ -32,6 +34,7 @@
 #include "TMap.h"
 #include "TExMap.h"
 #include "TEnv.h"
+#include "TError.h"
 #include "TColor.h"
 #include "TPRegexp.h"
 #include "TClass.h"
@@ -40,14 +43,22 @@
 #include "THttpServer.h"
 #include "TTimer.h"
 #include "TApplication.h"
+#include "TBufferJSON.h"
 
+#include "REveAssetDir.hxx"
+
+#include <exception>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <iostream>
 #include <regex>
+#include <system_error>
+#include <thread>
 
-#include <nlohmann/json.hpp>
+#if defined(R__LINUX) || defined(R__MACOSX)
+#include <pthread.h>
+#endif
 
 using namespace ROOT::Experimental;
 namespace REX = ROOT::Experimental;
@@ -68,6 +79,28 @@ struct MIR_TL_Data_t
 thread_local std::vector<ROOT::RLogEntry> gEveLogEntries;
 thread_local MIR_TL_Data_t gMIRData;
 
+namespace {
+
+/// Stack size of the calling thread in bytes, or 0 if it cannot be determined.
+size_t CurrentThreadStackSize()
+{
+#if defined(R__LINUX)
+   size_t size = 0;
+   pthread_attr_t attr;
+   if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+      pthread_attr_getstacksize(&attr, &size);
+      pthread_attr_destroy(&attr);
+   }
+   return size;
+#elif defined(R__MACOSX)
+   return pthread_get_stacksize_np(pthread_self());
+#else
+   return 0;
+#endif
+}
+
+} // namespace
+
 /** \class REveManager
 \ingroup REve
 \ingroup webwidgets
@@ -78,10 +111,8 @@ Manages elements, GUI, GL scenes and GL viewers.
 
 Following parameters can be specified in .rootrc file
 
-WebEve.GLViewer:  Three  # kind of GLViewer, either Three, JSRoot or RCore
 WebEve.DisableShow:   1  # do not start new web browser when REveManager::Show is called
 WebEve.HTimeout:     200 # timeout in ms for elements highlight
-WebEve.DblClick:    Off  # mouse double click handling in GL viewer: Off or Reset
 WebEve.TableRowHeight: 33  # size of each row in pixels in the Table view, can be used to make design more compact
 */
 
@@ -142,6 +173,13 @@ REveManager::REveManager()
    fScenes->IncDenyDestroy();
    fWorld->AddElement(fScenes);
 
+   // --------------------------------
+   // Create camera list
+   // --------------------------------
+   fCameras = new REveElement("Cameras", "Camera list");
+   fCameras->IncDenyDestroy();
+   fWorld->AddElement(fCameras);
+
    fGlobalScene = new REveScene("Geometry scene");
    fGlobalScene->IncDenyDestroy();
    fScenes->AddElement(fGlobalScene);
@@ -166,15 +204,12 @@ REveManager::REveManager()
    fWebWindow->UseServerThreads();
    fWebWindow->SetDefaultPage("file:rootui5sys/eve7/index.html");
 
-   const char *gl_viewer = gEnv->GetValue("WebEve.GLViewer", "RCore");
-   const char *gl_dblclick = gEnv->GetValue("WebEve.DblClick", "Off");
+   // Serve the SDF font and image directories, which can be set before the manager exists.
+   REX::Internal::REveAssetDir::RegisterAll();
+
    Int_t htimeout = gEnv->GetValue("WebEve.HTimeout", 250);
    Int_t table_row_height = gEnv->GetValue("WebEve.TableRowHeight", 0);
-   fWebWindow->SetUserArgs(Form("{ GLViewer: \"%s\", DblClick: \"%s\", HTimeout: %d, TableRowHeight: %d }", gl_viewer,
-                                gl_dblclick, htimeout, table_row_height));
-
-   if (strcmp(gl_viewer, "RCore") == 0)
-      fIsRCore = true;
+   fWebWindow->SetUserArgs(Form("{ HTimeout: %d, TableRowHeight: %d }", htimeout, table_row_height));
 
    // this is call-back, invoked when message received via websocket
    fWebWindow->SetCallBacks([this](unsigned connid) { WindowConnect(connid); },
@@ -183,6 +218,14 @@ REveManager::REveManager()
    fWebWindow->SetGeometry(900, 700); // configure predefined window geometry
    fWebWindow->SetConnLimit(100);     // maximal number of connections
    fWebWindow->SetMaxQueueLength(1000); // number of allowed entries in the window queue
+
+   // The hover tooltip of GL viewers is drawn with this SDF font. Asserting it
+   // also serves the sdf-fonts/ location, which otherwise only happens when an
+   // REveText or viewer axes are created.
+   {
+      std::string fn = "LiberationSerif-Regular";
+      REveText::AssertSdfFont(fn, std::string(TROOT::GetDataDir().Data()) + "/fonts/" + fn + ".ttf");
+   }
 
    fMIRExecThread = std::thread{[this] { MIRExecThread(); }};
 
@@ -354,9 +397,46 @@ next_free_id:
 
 void REveManager::BrowseElement(ElementId_t id)
 {
-   nlohmann::json msg = {};
+   REveJson msg = {};
    msg["content"] = "BrowseElement";
    msg["id"] = id;
+
+   fWebWindow->Send(0, msg.dump());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Ask every connected client to grab its GL viewers and POST each image to an
+/// image collector. Each client posts the views it shows, all tagged with the
+/// same `event_id`.
+///
+/// The body is `application/octet-stream`, width*height*4 bytes of RGBA8 with
+/// straight alpha and no background, so it composites onto any backdrop.
+/// Headers X-Width, X-Height, X-Event-ID and X-View-Type describe it; X-Flip-Y
+/// is 1 when the rows are in WebGL bottom-up order. RenderCore's
+/// util/image-gator.js is a reference receiver. The default collector is on
+/// loopback; a remote one needs TLS and authentication.
+///
+/// \param event_id  tag recorded with the image, e.g. run/lumi/event
+/// \param url       collector endpoint; empty takes rootrc `WebEve.ImageGatorUrl`,
+///                  which defaults to http://localhost:3000/capture
+/// \param scale     multiplier on the viewer viewport; 1 is what the operator sees
+/// \param viewers   restrict to these viewer names; empty means all of them
+
+void REveManager::GrabImages(std::string_view event_id, std::string_view url, int scale,
+                             const std::vector<std::string> &viewers)
+{
+   std::string dest(url);
+   if (dest.empty())
+      dest = gEnv->GetValue("WebEve.ImageGatorUrl", "http://localhost:3000/capture");
+
+   REveJson msg = {};
+   // clang-format off
+   msg["content"]  = "GrabImage";
+   msg["event_id"] = std::string(event_id);
+   msg["url"]      = dest;
+   msg["scale"]    = scale;
+   msg["viewers"]  = viewers;
+   // clang-format on
 
    fWebWindow->Send(0, msg.dump());
 }
@@ -738,9 +818,55 @@ void REveManager::QuitRoot()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Process new connection from web window
+/// Process new connection from web window.
+///
+/// This is called in a web-server thread, which can have a small stack (the
+/// builtin civetweb uses 100 KB unless configured otherwise). Streaming the
+/// scenes can need much more: the first IsA() of an element class makes cling
+/// load declarations, which recurses deeply. If the current thread's stack is
+/// small, the streaming runs in a thread with the default stack size instead,
+/// and this thread waits for it.
 
 void REveManager::WindowConnect(unsigned connid)
+{
+   static constexpr size_t kMinStackSize = 1024 * 1024;
+
+   size_t stack_size = CurrentThreadStackSize();
+   if (stack_size == 0 || stack_size >= kMinStackSize) {
+      StreamToNewConnection(connid);
+      return;
+   }
+
+   // An exception is passed back to this thread, where it would have appeared before.
+   std::exception_ptr exc;
+   std::thread thrd;
+   try {
+      thrd = std::thread([this, connid, &exc] {
+#if defined(R__LINUX)
+         pthread_setname_np(pthread_self(), "eve_connect");
+#endif
+         try {
+            StreamToNewConnection(connid);
+         } catch (...) {
+            exc = std::current_exception();
+         }
+      });
+   } catch (const std::system_error &e) {
+      ::Warning("REveManager::WindowConnect",
+                "could not start streaming thread (%s), streaming in the web-server thread with stack size %zu",
+                e.what(), stack_size);
+      StreamToNewConnection(connid);
+      return;
+   }
+   thrd.join();
+   if (exc)
+      std::rethrow_exception(exc);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Register new connection and stream the world and the mandatory scenes to it.
+
+void REveManager::StreamToNewConnection(unsigned connid)
 {
    std::unique_lock<std::mutex> lock(fServerState.fMutex);
 
@@ -764,9 +890,13 @@ void REveManager::WindowConnect(unsigned connid)
    fWorld->StreamElements();
 
    printf("   sending json, len = %d\n", (int)fWorld->fOutputJson.size());
+   REveUtil::StampServerTime(fWorld->fOutputJson);
    Send(connid, fWorld->fOutputJson);
    printf("   for now assume world-scene has no render data, binary-size=%d\n", fWorld->fTotalBinarySize);
    assert(fWorld->fTotalBinarySize == 0);
+   // Sent to this connection only; the next SendSceneChanges() must not send
+   // it to everyone again.
+   fWorld->ClearOutput();
 
    for (auto &c : fScenes->RefChildren()) {
       REveScene *scene = dynamic_cast<REveScene *>(c);
@@ -780,6 +910,7 @@ void REveManager::WindowConnect(unsigned connid)
       scene->StreamElements();
 
       printf("   sending json, len = %d\n", (int)scene->fOutputJson.size());
+      REveUtil::StampServerTime(scene->fOutputJson);
       Send(connid, scene->fOutputJson);
 
       if (scene->fTotalBinarySize > 0) {
@@ -788,6 +919,7 @@ void REveManager::WindowConnect(unsigned connid)
       } else {
          printf("   NOT sending binary, len = %d\n", scene->fTotalBinarySize);
       }
+      scene->ClearOutput();
    }
 
    fServerState.fCV.notify_all();
@@ -823,7 +955,18 @@ void REveManager::WindowDisconnect(unsigned connid)
    // note if scene changes are in progess the new serverstate will be changes after finish those
    if (fServerState.fVal == ServerState::UpdatingClients && ClientConnectionsFree())
    {
-      fServerState.fVal = ServerState::Waiting;
+      if (fPendingSceneChanges && !fConnList.empty()) {
+         // The closed connection was the last one busy: send the changes held
+         // back for it, as its acknowledgement would have.
+         fPendingSceneChanges = false;
+         StreamSceneChangesToJson();
+         SendSceneChanges();
+      } else {
+         // No one left to send to; the stamps stay for the next EndChange().
+         fPendingSceneChanges = false;
+         fServerState.fVal = ServerState::Waiting;
+      }
+      fServerState.fCV.notify_all();
    }
 
    fServerStatus.fTLastDisconnect = std::time(nullptr);
@@ -868,7 +1011,15 @@ void REveManager::WindowData(unsigned connid, const std::string &arg)
       }
 
       if (fServerState.fVal == ServerState::UpdatingClients && ClientConnectionsFree()) {
-         fServerState.fVal = ServerState::Waiting;
+         if (fPendingSceneChanges) {
+            // Changes stamped while the previous ones were in flight. Sending
+            // them leaves the clients busy again.
+            fPendingSceneChanges = false;
+            StreamSceneChangesToJson();
+            SendSceneChanges();
+         } else {
+            fServerState.fVal = ServerState::Waiting;
+         }
          fServerState.fCV.notify_all();
       }
 
@@ -899,15 +1050,23 @@ void REveManager::WindowData(unsigned connid, const std::string &arg)
       return;
    }
 
-   nlohmann::json cj = nlohmann::json::parse(arg);
+   // A message that is not a MIR is reported and dropped. FromJSON() throws on
+   // malformed text and on a missing key, and returns nullptr on a wrong _typename.
+   std::unique_ptr<MIR> mir;
+   try {
+      mir = TBufferJSON::FromJSON<MIR>(arg);
+   } catch (std::exception &e) {
+      R__LOG_ERROR(REveLog()) << "cannot read a MIR from '" << arg.substr(0, 200) << "': " << e.what();
+      return;
+   }
+   if (!mir) {
+      R__LOG_ERROR(REveLog()) << "cannot read a MIR from '" << arg.substr(0, 200) << "'";
+      return;
+   }
    if (gDebug > 0)
-      ::Info("REveManager::WindowData", "MIR test %s\n", cj.dump().c_str());
+      ::Info("REveManager::WindowData", "MIR test %s\n", arg.c_str());
 
-   std::string cmd = cj["mir"];
-   int id = cj["fElementId"];
-   std::string ctype = cj["class"];
-
-   ScheduleMIR(cmd, id, ctype, connid);
+   ScheduleMIR(mir->fMir, mir->fElementId, mir->fClass, connid);
 }
 
 //
@@ -932,31 +1091,32 @@ void REveManager::ExecuteMIR(std::shared_ptr<MIR> mir)
    static const REveException eh(""); // Empty -- all errors go to R__LOG
 
    //if (gDebug > 0)
-      ::Info("REveManager::ExecuteCommand", "MIR cmd %s", mir->fCmd.c_str());
+   ::Info("REveManager::ExecuteCommand", "MIR cmd %s", mir->fMir.c_str());
 
-   std::string tag = mir->fCtype + "::<to-be-determined>";
+   std::string tag = mir->fClass + "::<to-be-determined>";
 
    try {
-      REveElement *el = FindElementById(mir->fId);
-      if ( ! el) throw eh + "Element with id " + mir->fId + " not found";
+      REveElement *el = FindElementById(mir->fElementId);
+      if (!el)
+         throw eh + "Element with id " + mir->fElementId + " not found";
 
       static const std::regex cmd_re("^(\\w[\\w\\d]*)\\(\\s*(.*)\\s*\\)\\s*;?\\s*$", std::regex::optimize);
       std::smatch m;
-      std::regex_search(mir->fCmd, m, cmd_re);
+      std::regex_search(mir->fMir, m, cmd_re);
       if (m.size() != 3)
-         throw eh + "Command string parse error: '" + mir->fCmd + "'.";
+         throw eh + "Command string parse error: '" + mir->fMir + "'.";
 
       static const TClass *elem_cls = TClass::GetClass<REX::REveElement>();
 
-      TClass *call_cls = TClass::GetClass(mir->fCtype.c_str());
+      TClass *call_cls = TClass::GetClass(mir->fClass.c_str());
       if ( ! call_cls)
-         throw eh + "Class '" + mir->fCtype + "' not found.";
+         throw eh + "Class '" + mir->fClass + "' not found.";
 
       void *el_casted = call_cls->DynamicCast(elem_cls, el, false);
       if ( ! el_casted)
-         throw eh + "Dynamic cast from REveElement to '" + mir->fCtype + "' failed.";
+         throw eh + "Dynamic cast from REveElement to '" + mir->fClass + "' failed.";
 
-      tag = mir->fCtype + "::" + m.str(1);
+      tag = mir->fClass + "::" + m.str(1);
 
       std::shared_ptr<TMethodCall> mc;
       auto mmi = fMethCallMap.find(tag);
@@ -987,7 +1147,7 @@ void REveManager::ExecuteMIR(std::shared_ptr<MIR> mir)
       // This might be needed for function calls that involve data-types TMethodCall
       // can not handle.
       // std::stringstream cmd;
-      // cmd << "((" << mir->fCtype << "*)" << std::hex << std::showbase << (size_t)el << ")->" << mir->fCmd << ";";
+      // cmd << "((" << mir->fClass << "*)" << std::hex << std::showbase << (size_t)el << ")->" << mir->fMir << ";";
       // std::cout << cmd.str() << std::endl;
       // gROOT->ProcessLine(cmd.str().c_str());
    } catch (std::exception &e) {
@@ -1009,13 +1169,59 @@ void REveManager::StreamSceneChangesToJson()
    }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Send transformation-only changes on the motion channel: the same websocket,
+/// outside the BeginChanges/EndChanges cycle, with no acknowledgement. The
+/// message is sent directly, so it goes only when every connection can take a
+/// direct send. Otherwise the elements stay stamped and go out with the
+/// regular changes, which carry the same matrix and motion. The motion's t0 is
+/// stamped by REveTrans::SetMotion(), so the delay does not shift the
+/// trajectory.
+
+void REveManager::SendMotionChanges()
+{
+   if (fConnList.empty())
+      return;
+
+   for (auto &conn : fConnList)
+      if (!fWebWindow->CanSend(conn.fId, true))
+         return;
+
+   REveJson arr = REveJson::array();
+
+   fWorld->StreamMotionChanges(arr);
+   for (auto &el : fScenes->RefChildren()) {
+      auto s = dynamic_cast<REveScene *>(el);
+      if (s)
+         s->StreamMotionChanges(arr);
+   }
+
+   if (arr.empty())
+      return;
+
+   REveJson msg = {};
+   // clang-format off
+   msg["content"] = "Motion";
+   msg["els"]     = std::move(arr);
+   // clang-format on
+
+   std::string data = msg.dump();
+   REveUtil::AppendServerTime(data);
+
+   for (auto &conn : fConnList) {
+      REveUtil::StampServerTime(data);
+      fWebWindow->Send(conn.fId, data);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // Send json and binary data to scene's connections
 void REveManager::SendSceneChanges()
 {
    // send  begin message
-   nlohmann::json jobj = {};
+   REveJson jobj = {};
    jobj["content"] = "BeginChanges";
-   fWebWindow->Send(0, jobj.dump());
+   SendToAllConnections(jobj.dump());
 
    // send the change json
    fWorld->SendChangesToSubscribers();
@@ -1034,11 +1240,11 @@ void REveManager::SendSceneChanges()
       constexpr static std::array<const char *, numLevels> sTag{
         {"{unset-error-level please report}", "FATAL", "Error", "Warning", "Info", "Debug"}};
 
-      jobj["log"] = nlohmann::json::array();
+      jobj["log"] = REveJson::array();
       std::stringstream strm;
       for (auto entry : gEveLogEntries) {
          strm.str("");
-         nlohmann::json item = {};
+         REveJson item = {};
          item["lvl"] = entry.fLevel;
          int cappedLevel = std::min(static_cast<int>(entry.fLevel), numLevels - 1);
          strm <<  "Server " << sTag[cappedLevel] << ":";
@@ -1047,11 +1253,11 @@ void REveManager::SendSceneChanges()
             strm << " " << entry.fLocation.fFuncName;
          strm << " " << entry.fMessage;
          item["msg"] = strm.str();
-         jobj["log"].push_back(item);
+         jobj["log"].push_back(std::move(item));
       }
       gEveLogEntries.clear();
    }
-   fWebWindow->Send(0, jobj.dump());
+   SendToAllConnections(jobj.dump());
 }
 
 //
@@ -1114,6 +1320,9 @@ void REveManager::MIRExecThread()
             Send(mir->fConnId, scene->fOutputJson);
             if (scene->fTotalBinarySize > 0)
                SendBinary(mir->fConnId, &scene->fOutputBinary[0], scene->fTotalBinarySize);
+            // Streamed to this connection only; SendSceneChanges() below must
+            // not send it to every subscriber.
+            scene->ClearOutput();
          }
 
          SendSceneChanges();
@@ -1145,6 +1354,13 @@ void REveManager::ConnectEveViewer(REveViewer* view)
 }
 
 //____________________________________________________________________
+void REveManager::SendToAllConnections(const std::string &data)
+{
+   for (auto &conn : fConnList) {
+      fWebWindow->Send(conn.fId, data);
+   }
+}
+
 void REveManager::Send(unsigned connid, const std::string &data)
 {
    fWebWindow->Send(connid, data);
@@ -1154,6 +1370,24 @@ void REveManager::SendBinary(unsigned connid, const void *data, std::size_t len)
 {
    fWebWindow->SendBinary(connid, data, len);
 }
+
+////////////////////////////////////////////////////////////////////////////////
+/// Is there anything stamped and not yet streamed?
+
+bool REveManager::AnySceneChanged() const
+{
+   if (fWorld->IsChanged())
+      return true;
+
+   for (auto &el : fScenes->RefChildren()) {
+      auto s = dynamic_cast<REveScene *>(el);
+      if (s && s->IsChanged())
+         return true;
+   }
+   return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 bool REveManager::ClientConnectionsFree() const
 {
@@ -1210,17 +1444,39 @@ void REveManager::BeginChange()
 }
 
 //____________________________________________________________________
+/// Stop accepting changes and stream them. If the clients have not yet
+/// acknowledged the previous changes, keep the stamps and let the last
+/// acknowledgement in WindowData() flush them. Stamps coalesce per element.
+/// Motion changes are sent in either case when the connections can take a
+/// direct send, see SendMotionChanges(). Changes made by a MIR are not held
+/// back.
+
 void REveManager::EndChange()
 {
    // tag scene to disable accepting chages, write the change json
    GetScenes()->EndAcceptingChanges();
    GetWorld()->EndAcceptingChanges();
 
-   StreamSceneChangesToJson();
-
-   // set new server state under lock
    std::unique_lock<std::mutex> lock(fServerState.fMutex);
+
+   // Motion is outside the change cycle, so it is sent even when changes
+   // are held. What cannot be sent now stays stamped and goes with them.
+   SendMotionChanges();
+
+   if (!fConnList.empty() && !ClientConnectionsFree()) {
+      // Previous changes not yet acknowledged. Leave everything stamped.
+      if (AnySceneChanged())
+         fPendingSceneChanges = true;
+
+      fServerState.fVal = ServerState::UpdatingClients;
+      fServerState.fCV.notify_all();
+      return;
+   }
+
+   StreamSceneChangesToJson();
    SendSceneChanges();
+   fPendingSceneChanges = false;
+
    fServerState.fVal = fConnList.empty() ? ServerState::Waiting : ServerState::UpdatingClients;
    fServerState.fCV.notify_all();
 }

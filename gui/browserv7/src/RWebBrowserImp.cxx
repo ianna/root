@@ -1,6 +1,5 @@
 // Author: Sergey Linev <S.Linev@gsi.de>
 // Date: 2021-02-11
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2021, Rene Brun and Fons Rademakers.               *
@@ -14,6 +13,7 @@
 
 #include "TROOT.h"
 #include "TSeqCollection.h" // needed in gROOT->GetListOfFiles()->FindObject
+#include "TEnv.h"
 
 #include <iostream>
 
@@ -71,14 +71,20 @@ RWebBrowserImp::~RWebBrowserImp()
 void RWebBrowserImp::ShowWarning()
 {
    static bool show_warn = true;
-   if (!show_warn) return;
+   if (!show_warn)
+      return;
+
+   TString value = gEnv->GetValue("WebGui.Warning", "yes");
+   if ((value != "yes") && (value != "1"))
+      return;
+
    show_warn = false;
 
    std::cout << "\n"
                 "ROOT comes with a web-based browser, which is now being started. \n"
                 "Revert to TBrowser by setting \"Browser.Name: TRootBrowser\" in rootrc file or\n"
                 "by starting \"root --web=off\"\n"
-                "Find more info on https://root.cern/for_developers/root7/#rbrowser\n";
+                "Find more info on https://root.cern/doc/latest-stable/classROOT_1_1RBrowser.html\n";
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

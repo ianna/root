@@ -32,7 +32,6 @@ class TVirtualStreamerInfo;
 
 class TMessage : public TBufferFile {
 
-friend class TAuthenticate;
 friend class TSocket;
 friend class TUDPSocket;
 friend class TPSocket;
@@ -66,7 +65,7 @@ protected:
    void SetLength() const;               // only called by T(P)Socket::Send()
 
 public:
-   TMessage(UInt_t what = kMESS_ANY, Int_t bufsiz = TBuffer::kInitialSize);
+   TMessage(UInt_t what = kMESS_ANY, Int_t bufsize = TBuffer::kInitialSize);
    virtual ~TMessage();
 
    void     ForceWriteInfo(TVirtualStreamerInfo *info, Bool_t force) override;

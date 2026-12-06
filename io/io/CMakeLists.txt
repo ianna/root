@@ -21,6 +21,9 @@ if (uring)
 endif ()
 
 ROOT_LINKER_LIBRARY(RIO
+  src/InternalIOUtils.cxx
+  src/RConcurrentHashColl.cxx
+  src/RFile.cxx
   src/RRawFile.cxx
   ${rawfile_local_sources}
   src/TArchiveFile.cxx
@@ -58,59 +61,78 @@ ROOT_LINKER_LIBRARY(RIO
   $<TARGET_OBJECTS:RootPcmObjs>
   LIBRARIES
     ${CMAKE_DL_LIBS}
+    Thread
   DEPENDENCIES
     Core
-    Thread
 )
 
-target_include_directories(RIO PRIVATE ${CMAKE_SOURCE_DIR}/core/clib/res)
+target_include_directories(RIO PRIVATE ${CMAKE_SOURCE_DIR}/builtins/clib/res)
+# PUBLIC so that dependent libraries e.g. ROOTDataFrame may find the internal header too
+target_include_directories(RIO PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/res>)
 target_link_libraries(RIO PUBLIC ${ROOT_ATOMIC_LIBS})
-
-if(builtin_nlohmannjson)
-   target_include_directories(RIO PRIVATE ${CMAKE_SOURCE_DIR}/builtins)
-else()
-   target_link_libraries(RIO PRIVATE nlohmann_json::nlohmann_json)
-endif()
+target_link_libraries(RIO PRIVATE nlohmann_json::nlohmann_json)
 
 if(uring)
-  target_link_libraries(RIO PUBLIC ${LIBURING_LIBRARY})
-  target_include_directories(RIO PRIVATE ${LIBURING_INCLUDE_DIR})
+  target_link_libraries(RIO PUBLIC uring::uring)
 endif()
 
-ROOT_GENERATE_DICTIONARY(G__RIO
+# keep include directory for ROOT/RSha256.hxx private
+set_source_files_properties(src/RConcurrentHashColl.cxx
+  PROPERTIES COMPILE_FLAGS -I${CMAKE_SOURCE_DIR}/core/foundation/res)
+
+set(IO_HEADERS
+  ROOT/RConcurrentHashColl.hxx
+  ROOT/RFile.hxx
   ROOT/RRawFile.hxx
   ROOT/RRawFileTFile.hxx
   ${rawfile_local_headers}
   ROOT/TBufferMerger.hxx
   TArchiveFile.h
   TBufferFile.h
-  TBufferText.h
   TBufferIO.h
   TBufferJSON.h
+  TBufferText.h
   TCollectionProxyFactory.h
   TContainerConverters.h
-  TEmulatedMapProxy.h
-  TEmulatedCollectionProxy.h
   TDirectoryFile.h
-  TFileCacheRead.h
-  TFileMerger.h
-  TFree.h
-  TFileCacheWrite.h
-  TFilePrefetch.h
-  TFile.h
+  TEmulatedCollectionProxy.h
+  TEmulatedMapProxy.h
   TFPBlock.h
-  TGenCollectionStreamer.h
+  TFile.h
+  TFileCacheRead.h
+  TFileCacheWrite.h
+  TFileMerger.h
+  TFilePrefetch.h
+  TFree.h
   TGenCollectionProxy.h
+  TGenCollectionStreamer.h
   TKey.h
   TKeyMapFile.h
   TLockFile.h
-  TMemFile.h
-  TMapFile.h
   TMakeProject.h
+  TMapFile.h
+  TMemFile.h
+  TStreamerInfo.h
   TStreamerInfoActions.h
   TVirtualCollectionIterators.h
-  TStreamerInfo.h
   TZIPFile.h
+)
+
+set(RELATIVE_INC_HEADERS ${IO_HEADERS})
+list(TRANSFORM RELATIVE_INC_HEADERS PREPEND inc/)
+
+target_sources(RIO
+PRIVATE
+  FILE_SET private_header_files
+  TYPE HEADERS
+  BASE_DIRS inc/
+  FILES
+    ${RELATIVE_INC_HEADERS}
+    inc/LinkDef.h
+)
+
+ROOT_GENERATE_DICTIONARY(G__RIO
+  ${IO_HEADERS}
   STAGE1
   MODULE
     RIO

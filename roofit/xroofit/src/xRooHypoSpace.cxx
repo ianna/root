@@ -37,6 +37,8 @@
 #include "RooStats/HypoTestInverterResult.h"
 #include "TEnv.h"
 
+#include "./PythonInterface.h"
+
 BEGIN_XROOFIT_NAMESPACE
 
 xRooNLLVar::xRooHypoSpace::xRooHypoSpace(const char *name, const char *title)
@@ -315,16 +317,14 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
       }
    }
 
-   if (high < low || (high == low && nPoints != 1)) {
-      // take from parameter
+   if (/*high < low ||*/ (high == low && nPoints != 1)) {
+      // take from parameter (will be either the defaults from the construction of the hypoSpace or whatever last scan
+      // was
       low = p->getMin("scan");
       high = p->getMax("scan");
    }
    if (!std::isnan(low) && !std::isnan(high) && !(std::isinf(low) && std::isinf(high))) {
-      p->setRange("scan", low, high);
-   }
-   if (p->hasRange("scan")) {
-      ::Info("xRooHypoSpace::scan", "Using %s scan range: %g - %g", p->GetName(), p->getMin("scan"), p->getMax("scan"));
+      p->setRange("scan", std::min(low, high), std::max(low, high));
    }
 
    bool doObs = false;
@@ -364,6 +364,14 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
 
    // create a fitDatabase if required
    TDirectory *origDir = gDirectory;
+   if (fFitDb) {
+      // move to the db, and unlock it if this is a TMemFile
+      fFitDb->cd();
+      if (auto myDb = dynamic_cast<TMemFile *>(fFitDb.get())) {
+         // need to unlock the database
+         myDb->SetWritable(true);
+      }
+   }
    if (!gDirectory || !gDirectory->IsWritable()) {
       // locate a TMemFile in the open list of files and move to that
       // or create one if cannot find
@@ -377,18 +385,28 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
          new TMemFile("fitDatabase", "RECREATE");
       }*/
       // now we create a TMemFile of our own, so that we don't get in the way of other hypoSpaces
-      fFitDb = std::shared_ptr<TMemFile>(new TMemFile(TString::Format("fitDatabase_%s",GetName()),"RECREATE"),[](TFile *) {});
+      fFitDb = std::shared_ptr<TDirectory>(
+         new TMemFile(TString::Format("fitDatabase_%s", TUUID().AsString()), "RECREATE"), [](TDirectory *) {});
       // db can last longer than the hypoSpace, so that the fits are fully available in the browser
       // if a scan was initiated through the browser. If user wants to cleanup they can do manually
       // through root's GetListOfFiles()
-      // would like to clean it up ourself when the hypoSpace is destroyed, but would need way to keep alive for the browser
+      // would like to clean it up ourself when the hypoSpace is destroyed, but would need way to keep alive for the
+      // browser
    }
 
    int out = 0;
 
+   // enable visualizing by default if scanning in non-batch mode
+   if (!gROOT->IsBatch() && !sType.Contains("visualize"))
+      sType += " visualize";
+
    if (nPoints == 0) {
       // automatic scan
       if (sType.Contains("cls")) {
+         if (p->hasRange("scan")) {
+            ::Info("xRooHypoSpace::scan", "Using %s scan range: %g - %g", p->GetName(), p->getMin("scan"),
+                   p->getMax("scan"));
+         }
          for (double nSigma : nSigmas) {
             xValueWithError res(std::make_pair(0., 0.));
             if (std::isnan(nSigma)) {
@@ -405,6 +423,28 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
                out = 2;
             }
          }
+      } else if (sType.Contains("ts")) {
+         if(size()==0) {
+            // add a point at the current poi value
+            // use that to determine ufit value and use uncertainty to set an approx range
+            AddPoint(TString::Format("%s=%g", poi().first()->GetName(), poi().getRealValue(poi().first()->GetName())));
+            graphs(sType); // triggers computation
+         }
+         if (back().status() != 0) {
+            out += 1;
+         } else {
+            // fit was ok, so use the values to determine an appropriate range
+            low = std::max(std::isnan(low) ? p->getMin() : low, back().mu_hat().getVal() - back().mu_hat().getError() * 3);
+            high = std::min(std::isnan(high) ? p->getMax() : high, back().mu_hat().getVal() + back().mu_hat().getError() * 3);
+            nPoints = 20;
+            double step = (high - low) / (nPoints - 1);
+            for (size_t i = 0; i < nPoints; i++) {
+               AddPoint(TString::Format("%s=%g", poi().first()->GetName(), low + step * i));
+               graphs(sType); // triggers computation
+               if (back().status() != 0)
+                  out += 1;
+            }
+         }
       } else {
          throw std::runtime_error(TString::Format("Automatic scanning not yet supported for %s", type));
       }
@@ -413,11 +453,15 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
       if (nPoints == 1) {
          AddPoint(TString::Format("%s=%g", poi().first()->GetName(), (high + low) / 2.));
          graphs(sType); // triggers computation
+         if (back().status() != 0)
+            out += 1;
       } else {
          double step = (high - low) / (nPoints - 1);
          for (size_t i = 0; i < nPoints; i++) {
             AddPoint(TString::Format("%s=%g", poi().first()->GetName(), low + step * i));
             graphs(sType); // triggers computation
+            if (back().status() != 0)
+               out += 1;
          }
       }
    }
@@ -425,6 +469,10 @@ int xRooNLLVar::xRooHypoSpace::scan(const char *type, size_t nPoints, double low
    if (origDir)
       origDir->cd();
 
+   if (auto myDb = dynamic_cast<TMemFile *>(fFitDb.get())) {
+      // need to lock the database, because if its writable when pyroot closes it causes a crash
+      myDb->SetWritable(false);
+   }
    return out;
 }
 
@@ -599,7 +647,15 @@ xRooNLLVar::xRooHypoPoint &xRooNLLVar::xRooHypoSpace::AddPoint(const char *coord
    }
    coordString.erase(coordString.end() - 1);
 
-   ::Info("xRooHypoSpace::AddPoint", "Added new point @ %s", coordString.c_str());
+   if (xPython::isPythonInitialized()) {
+      auto s = TString::Format("Info in <xRooHypoSpace::AddPoint>: Added new point @ %s", coordString.c_str());
+      xPython::writeStdoutLine(s.Data());
+      //      if (PyObject *sys_stdout = PySys_GetObject("stdout"); sys_stdout != nullptr) {
+      //         Py_XDECREF(PyObject_CallMethod(sys_stdout, "flush", nullptr));
+      //      }
+   } else {
+      ::Info("xRooHypoSpace::AddPoint", "Added new point @ %s", coordString.c_str());
+   }
    return emplace_back(out);
 }
 
@@ -716,219 +772,6 @@ RooArgList xRooNLLVar::xRooHypoSpace::poi()
    return out;
 }
 
-void xRooNLLVar::xRooHypoSpace::LoadFits(const char *apath)
-{
-
-   if (!gDirectory)
-      return;
-   auto dir = gDirectory->GetDirectory(apath);
-   if (!dir) {
-      // try open file first
-      TString s(apath);
-      auto f = TFile::Open(s.Contains(":") ? TString(s(0, s.Index(":"))) : s);
-      if (f) {
-         if (!s.Contains(":"))
-            s += ":";
-         dir = gDirectory->GetDirectory(s);
-         if (dir) {
-            LoadFits(s);
-            return;
-         }
-      }
-      if (!dir) {
-         Error("LoadFits", "Path not found %s", apath);
-         return;
-      }
-   }
-
-   // assume for now all fits in given path will have the same pars
-   // so can just look at the float and const pars of first fit result to get all of them
-   // tuple is: parName, parValue, parAltValue (blank if nan)
-   // key represents the ufit values, value represents the sets of poi for the available cfits (subfits of the ufit)
-
-   std::map<std::set<std::tuple<std::string, double, std::string>>, std::set<std::set<std::string>>> cfits;
-   std::set<std::string> allpois;
-
-   int nFits = 0;
-   std::function<void(TDirectory *)> processDir;
-   processDir = [&](TDirectory *_dir) {
-      std::cout << "Processing " << _dir->GetName() << std::endl;
-      if (auto keys = _dir->GetListOfKeys(); keys) {
-         // first check if dir doesn't contain any RooLinkedList ... this identifies it as not an nll dir
-         // so treat any sub-dirs as new nll
-         bool isNllDir = false;
-         for (auto &&k : *keys) {
-            TKey *key = dynamic_cast<TKey *>(k);
-            if (strcmp(key->GetClassName(), "RooLinkedList") == 0) {
-               isNllDir = true;
-               break;
-            }
-         }
-
-         for (auto &&k : *keys) {
-            if (auto subdir = _dir->GetDirectory(k->GetName()); subdir) {
-               if (!isNllDir) {
-                  LoadFits(subdir->GetPath());
-               } else {
-                  processDir(subdir);
-               }
-               continue;
-            }
-            auto cl = TClass::GetClass((static_cast<TKey *>(k))->GetClassName());
-            if (cl->InheritsFrom("RooFitResult")) {
-               if (auto cachedFit = _dir->Get<RooFitResult>(k->GetName()); cachedFit) {
-                  nFits++;
-                  if (nFits == 1) {
-                     // for first fit add any missing float pars
-                     std::unique_ptr<RooAbsCollection> snap(cachedFit->floatParsFinal().snapshot());
-                     snap->remove(*fPars, true, true);
-                     fPars->addClone(*snap);
-                     // add also the non-string const pars
-                     for (auto &p : cachedFit->constPars()) {
-                        if (p->getAttribute("global"))
-                           continue; // don't consider globals
-                        auto v = dynamic_cast<RooAbsReal *>(p);
-                        if (!v) {
-                           continue;
-                        };
-                        if (!fPars->contains(*v))
-                           fPars->addClone(*v);
-                     }
-                  }
-                  // get names of all the floats
-                  std::set<std::string> floatPars;
-                  for (auto &p : cachedFit->floatParsFinal())
-                     floatPars.insert(p->GetName());
-                  // see if
-
-                  // build a set of the const par values
-                  std::set<std::tuple<std::string, double, std::string>> constPars;
-                  for (auto &p : cachedFit->constPars()) {
-                     if (p->getAttribute("global"))
-                        continue; // don't consider globals when looking for cfits
-                     auto v = dynamic_cast<RooAbsReal *>(p);
-                     if (!v) {
-                        continue;
-                     };
-                     constPars.insert(
-                        std::make_tuple(v->GetName(), v->getVal(),
-                                        v->getStringAttribute("altVal") ? v->getStringAttribute("altVal") : ""));
-                  }
-                  // now see if this is a subset of any existing cfit ...
-                  for (auto &&[key, value] : cfits) {
-                     if (constPars == key)
-                        continue; // ignore cases where we already recorded this list of constPars
-                     if (std::includes(constPars.begin(), constPars.end(), key.begin(), key.end())) {
-                        // usual case ... cachedFit has more constPars than one of the fits we have already encountered
-                        // (the ufit)
-                        // => cachedFit is a cfit of key fr ...
-                        std::set<std::string> pois;
-                        for (auto &&par : constPars) {
-                           if (key.find(par) == key.end()) {
-                              pois.insert(std::get<0>(par));
-                              allpois.insert(std::get<0>(par));
-                           }
-                        }
-                        if (!pois.empty()) {
-                           cfits[constPars].insert(pois);
-                           //                                    std::cout << cachedFit->GetName() << " ";
-                           //                                    for(auto ff: constPars) std::cout << ff.first << "=" <<
-                           //                                    ff.second << " "; std::cout << std::endl;
-                        }
-                     }
-                     /* FOR NOW we will skip cases where we encounter the cfit before the ufit - usually should eval the
-                     ufit first
-                      * else if (std::includes(key.begin(), key.end(), constPars.begin(), constPars.end())) {
-                         // constPars are subset of key
-                         // => key is a ufit of the cachedFit
-                         // add all par names of key that aren't in constPars ... these are the poi
-                         std::set<std::string> pois;
-                         for (auto &&par: key) {
-                             if (constPars.find(par) == constPars.end()) {
-                                 pois.insert(std::get<0>(par));
-                                 allpois.insert(std::get<0>(par));
-                             }
-                         }
-                         if (!pois.empty()) {
-                             std::cout << "found cfit BEFORE ufit??" << std::endl;
-                             value.insert(pois);
-                         }
-                     } */
-                  }
-                  // ensure that this combination of constPars has entry in map,
-                  // even if it doesn't end up with any poi identified from cfits to it
-                  cfits[constPars];
-                  delete cachedFit;
-               }
-            }
-         }
-      }
-   };
-   processDir(dir);
-   ::Info("xRooHypoSpace::xRooHypoSpace", "%s - Loaded %d fits", apath, nFits);
-
-   if (allpois.size() == 1) {
-      ::Info("xRooHypoSpace::xRooHypoSpace", "Detected POI: %s", allpois.begin()->c_str());
-
-      auto nll = std::make_shared<xRooNLLVar>(nullptr, nullptr);
-      auto dummyNll = std::make_shared<RooRealVar>(apath, "Dummy NLL", std::numeric_limits<double>::quiet_NaN());
-      nll->std::shared_ptr<RooAbsReal>::operator=(dummyNll);
-      dummyNll->setAttribute("readOnly");
-      // add pars as 'servers' on the dummy NLL
-      if (fPars) {
-         for (auto &&p : *fPars) {
-            dummyNll->addServer(
-               *p); // this is ok provided fPars (i.e. hypoSpace) stays alive as long as the hypoPoint ...
-         }
-         // flag poi
-         for (auto &p : allpois) {
-            fPars->find(p.c_str())->setAttribute("poi", true);
-         }
-      }
-      nll->reinitialize(); // triggers filling of par lists etc
-
-      for (auto &&[key, value] : cfits) {
-         if (value.find(allpois) != value.end()) {
-            // get the value of the poi in the key set
-            auto _coords = std::make_shared<RooArgSet>();
-            for (auto &k : key) {
-               auto v = _coords->addClone(RooRealVar(std::get<0>(k).c_str(), std::get<0>(k).c_str(), std::get<1>(k)));
-               v->setAttribute("poi", allpois.find(std::get<0>(k)) != allpois.end());
-               if (!std::get<2>(k).empty()) {
-                  v->setStringAttribute("altVal", std::get<2>(k).c_str());
-               }
-            }
-            xRooNLLVar::xRooHypoPoint hp;
-            // hp.fPOIName = allpois.begin()->c_str();
-            // hp.fNullVal = _coords->getRealValue(hp.fPOIName.c_str());
-            hp.coords = _coords;
-            hp.nllVar = nll;
-
-            //                auto altVal =
-            //                hp.null_cfit()->constPars().find(hp.fPOIName.c_str())->getStringAttribute("altVal");
-            //                if(altVal) hp.fAltVal = TString(altVal).Atof();
-            //                else hp.fAltVal = std::numeric_limits<double>::quiet_NaN();
-
-            // decide based on values
-            if (std::isnan(hp.fAltVal())) {
-               hp.fPllType = xRooFit::Asymptotics::TwoSided;
-            } else if (hp.fNullVal() >= hp.fAltVal()) {
-               hp.fPllType = xRooFit::Asymptotics::OneSidedPositive;
-            } else {
-               hp.fPllType = xRooFit::Asymptotics::Uncapped;
-            }
-
-            emplace_back(hp);
-         }
-      }
-   } else if (nFits > 0) {
-      std::cout << "possible POI: ";
-      for (auto p : allpois)
-         std::cout << p << ",";
-      std::cout << std::endl;
-   }
-}
-
 void xRooNLLVar::xRooHypoSpace::Print(Option_t * /*opt*/) const
 {
 
@@ -984,6 +827,12 @@ void xRooNLLVar::xRooHypoSpace::Print(Option_t * /*opt*/) const
          } else {
             std::cout << asi_cfit->status();
             badFits += (xRooNLLVar::xRooHypoPoint::allowedStatusCodes.count(asi_cfit->status()) == 0);
+         }
+         auto cfit_lbound = const_cast<xRooHypoPoint &>(at(i)).cfit_lbound(true);
+         if (!cfit_lbound) {
+         } else {
+            std::cout << ",cfit_lbound:" << cfit_lbound->status();
+            badFits += (xRooNLLVar::xRooHypoPoint::allowedStatusCodes.count(cfit_lbound->status()) == 0);
          }
       }
       std::cout << "]";
@@ -1063,8 +912,8 @@ std::shared_ptr<TGraphErrors> xRooNLLVar::xRooHypoSpace::graph(
          out->GetListOfFunctions()->Add(x, "F");
          x = out->Clone("down");
          x->SetBit(kCanDelete);
-         // dynamic_cast<TAttFill*>(x)->SetFillColor((nSigma==2) ? kYellow : kGreen);
-         // dynamic_cast<TAttFill*>(x)->SetFillStyle(1001);
+         dynamic_cast<TAttFill *>(x)->SetFillColor(kBlack);
+         dynamic_cast<TAttFill *>(x)->SetFillStyle(nSigma == 2 ? 3005 : 3004);
          out->GetListOfFunctions()->Add(x, "F");
       }
       if (sOpt.Contains("ts")) {
@@ -1091,6 +940,27 @@ std::shared_ptr<TGraphErrors> xRooNLLVar::xRooHypoSpace::graph(
    TStopwatch s;
    s.Start();
    size_t nDone = 0;
+
+   size_t nToys = 0;
+   size_t nToysAlt = 0;
+   if(sOpt.Contains("toys")) {
+      if (sOpt.Contains("toys=")) {
+         // extract number of toys required ... format is "nullToys.altToysFraction" if altToysFraction=0 then use
+         // same for both, unless explicitly set (i.e. N.0) then means we want no alt toys
+         // e.g. if doing just pnull significance
+         TString toyNum = sOpt(sOpt.Index("toys=") + 5, sOpt.Length());
+         nToys = toyNum.Atoi();
+         nToysAlt = (toyNum.Atof() - nToys) * nToys;
+         if (nToysAlt == 0 && !toyNum.Contains('.') && !sOpt.Contains("pnull"))
+            nToysAlt = nToys;
+      } else {
+         nToys = gEnv->GetValue("XRooFit.MaxToys",10000);
+         nToysAlt = 100;
+         // should really also set nToysAlt??
+      }
+   }
+
+
    for (auto &p : *this) {
       if (s.RealTime() > 5) {
          if (visualize) {
@@ -1120,7 +990,11 @@ std::shared_ptr<TGraphErrors> xRooNLLVar::xRooHypoSpace::graph(
       auto pval = const_cast<xRooHypoPoint &>(p).getVal(sOpt);
       auto idx = out->GetN() - nPointsDown;
 
-      if (std::isnan(pval.first)) {
+      double target=0.05; double relErrThreshold = 2;
+      double diff = (target < 0) ? pval.first : std::abs(pval.first - target);
+      // need logic that will treat points as bad where if running not readonly would get more toys
+
+      if (std::isnan(pval.first) || (pval.second != 0 && (p.nullToys.size() < nToys || p.altToys.size() < nToysAlt) && (sOpt.Contains("toys=") ||   (sOpt.Contains("toys") && !sOpt.Contains("toys=") && doCLs && pval.second > 1e-4 && diff <= relErrThreshold * pval.second))) ) {
          if (p.status() != 0) { // if status is 0 then bad pval is really just absence of fits, not bad fits
             badPoints()->SetPoint(badPoints()->GetN(), _x, 0);
          }
@@ -1133,7 +1007,8 @@ std::shared_ptr<TGraphErrors> xRooNLLVar::xRooHypoSpace::graph(
          TString sOpt2 = sOpt;
          sOpt2.ReplaceAll("exp", "exp-");
          pval = const_cast<xRooHypoPoint &>(p).getVal(sOpt2);
-         if (std::isnan(pval.first)) {
+         diff = (target < 0) ? pval.first : std::abs(pval.first - target);
+         if (std::isnan(pval.first) || (pval.second != 0 && (p.nullToys.size() < nToys || p.altToys.size() < nToysAlt) && (sOpt.Contains("toys=") ||  (sOpt.Contains("toys") && !sOpt.Contains("toys=") && doCLs && pval.second > 1e-4 && diff <= relErrThreshold * pval.second))) ) {
             if (p.status() != 0) { // if status is 0 then bad pval is really just absence of fits, not bad fits
                badPoints()->SetPoint(badPoints()->GetN(), _x, 0);
             }
@@ -1170,10 +1045,22 @@ std::shared_ptr<TGraphErrors> xRooNLLVar::xRooHypoSpace::graph(
       for (int i = 0; i < out->GetN(); i++) {
          if (i < out->GetN() - nPointsDown) {
             up->SetPoint(up->GetN(), out->GetPointX(i), out->GetPointY(i) + out->GetErrorY(i) * (above ? 1. : -1.));
-            down->SetPoint(down->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
+            // down->SetPoint(down->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. :
+            // -1.));
          } else {
-            up->SetPoint(up->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
+            // up->SetPoint(up->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
             down->SetPoint(down->GetN(), out->GetPointX(i), out->GetPointY(i) + out->GetErrorY(i) * (above ? 1. : -1.));
+         }
+      }
+      // now go back round in reverse
+      for (int i = out->GetN() - 1; i >= 0; i--) {
+         if (i < out->GetN() - nPointsDown) {
+            up->SetPoint(up->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
+            // down->SetPoint(down->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. :
+            // -1.));
+         } else {
+            // up->SetPoint(up->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
+            down->SetPoint(down->GetN(), out->GetPointX(i), out->GetPointY(i) - out->GetErrorY(i) * (above ? 1. : -1.));
          }
       }
    }
@@ -1252,47 +1139,59 @@ std::shared_ptr<TMultiGraph> xRooNLLVar::xRooHypoSpace::graphs(const char *opt)
          out->GetHistogram()->GetXaxis()->SetTitle(exp->GetHistogram()->GetXaxis()->GetTitle());
          out->GetHistogram()->GetYaxis()->SetTitle(exp->GetHistogram()->GetYaxis()->GetTitle());
       }
-      auto leg = new TLegend(1. - gStyle->GetPadRightMargin() - 0.3, 1. - gStyle->GetPadTopMargin() - 0.35,
-                             1. - gStyle->GetPadRightMargin() - 0.05, 1. - gStyle->GetPadTopMargin() - 0.05);
-      leg->SetName("legend");
-      leg->SetBit(kCanDelete);
+      TLegend *leg = nullptr;
+      if (out->GetListOfGraphs()->GetEntries() > 1) {
+         leg = new TLegend(1. - gStyle->GetPadRightMargin() - 0.3, 1. - gStyle->GetPadTopMargin() - 0.35,
+                           1. - gStyle->GetPadRightMargin() - 0.05, 1. - gStyle->GetPadTopMargin() - 0.05);
+         leg->SetName("legend");
+         leg->SetBit(kCanDelete);
 
-      out->GetListOfFunctions()->Add(leg);
-      // out->GetListOfFunctions()->Add(out->GetHistogram()->Clone(".axis"),"sameaxis"); // redraw axis
+         out->GetListOfFunctions()->Add(leg);
+         // out->GetListOfFunctions()->Add(out->GetHistogram()->Clone(".axis"),"sameaxis"); // redraw axis
 
-      for (auto g : *out->GetListOfGraphs()) {
-         if (auto o = dynamic_cast<TGraph *>(g)->GetListOfFunctions()->FindObject("down")) {
-            leg->AddEntry(o, "", "F");
-         } else {
-            leg->AddEntry(g, "", "LPE");
+         for (auto g : *out->GetListOfGraphs()) {
+            if (dynamic_cast<TGraph *>(g)->GetListOfFunctions()->FindObject("down")) {
+               leg->AddEntry(g, "", "F");
+            } else {
+               leg->AddEntry(g, "", "LPE");
+            }
          }
       }
+
+      auto addToLegend = [](TLegend *l, const char *label, const std::pair<double, double> val) {
+         if (l) {
+            l->AddEntry((TObject *)nullptr,
+                        TString::Format("%s%s: %g #pm %g%s", std::isfinite(val.second) ? "" : "#color[2]{", label,
+                                        val.first, val.second, std::isfinite(val.second) ? "" : "}"),
+                        "");
+         }
+      };
 
       if (sOpt.Contains("pcls")) {
          // add current limit estimates to legend
          if (exp2 && exp2->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*graph(sOpt + "exp-2")));
-            leg->AddEntry((TObject *)nullptr, TString::Format("-2#sigma: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "-2#sigma", l);
          }
          if (exp1 && exp1->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*graph(sOpt + "exp-1")));
-            leg->AddEntry((TObject *)nullptr, TString::Format("-1#sigma: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "-1#sigma", l);
          }
          if (exp && exp->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*exp));
-            leg->AddEntry((TObject *)nullptr, TString::Format("0#sigma: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "0#sigma", l);
          }
          if (exp1 && exp1->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*graph(sOpt + "exp+1")));
-            leg->AddEntry((TObject *)nullptr, TString::Format("+1#sigma: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "+1#sigma", l);
          }
          if (exp2 && exp2->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*graph(sOpt + "exp+2")));
-            leg->AddEntry((TObject *)nullptr, TString::Format("+2#sigma: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "+2#sigma", l);
          }
          if (obs && obs->GetN() > 1) {
             auto l = xRooFit::matchPrecision(GetLimit(*obs));
-            leg->AddEntry((TObject *)nullptr, TString::Format("Observed: %g +/- %g", l.first, l.second), "");
+            addToLegend(leg, "Observed", l);
          }
       }
       if (testedPoints)
@@ -1306,7 +1205,8 @@ std::shared_ptr<TMultiGraph> xRooNLLVar::xRooHypoSpace::graphs(const char *opt)
          auto gra2 = static_cast<TMultiGraph *>(out->DrawClone("A"));
          gra2->SetBit(kCanDelete);
          if (sOpt.Contains("pcls") || sOpt.Contains("pnull")) {
-            gra2->GetHistogram()->SetMinimum(1e-6);
+            gra2->SetMinimum(1e-6);
+            gra2->SetMaximum(1);
          }
          if (gPad) {
             gPad->RedrawAxis();
@@ -1376,12 +1276,15 @@ xRooNLLVar::xValueWithError xRooNLLVar::xRooHypoSpace::GetLimit(const TGraph &pV
        (!above && gr->GetPointY(gr->GetN() - 1) >= gr->GetPointY(0))) {
       // extrapolating above based on last two points
       // in fact, if 2nd last point is a p=1 (log(p)=0) then go back
+      // also go back if m <= 0
       int offset = 2;
-      while (offset < gr->GetN() && gr->GetPointY(gr->GetN() - offset) == 0)
+      double x1,y1,m;
+      do {
+         x1 = gr->GetPointX(gr->GetN() - offset);
+         y1 = gr->GetPointY(gr->GetN() - offset);
+         m = (gr->GetPointY(gr->GetN() - 1) - y1) / (gr->GetPointX(gr->GetN() - 1) - x1);
          offset++;
-      double x1 = gr->GetPointX(gr->GetN() - offset);
-      double y1 = gr->GetPointY(gr->GetN() - offset);
-      double m = (gr->GetPointY(gr->GetN() - 1) - y1) / (gr->GetPointX(gr->GetN() - 1) - x1);
+      } while(offset < gr->GetN() && (y1==0 || m<=0) );
       if (m == 0.)
          return std::pair(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
       return std::pair((alpha - y1) / m + x1, std::numeric_limits<double>::infinity());
@@ -1415,16 +1318,19 @@ xRooNLLVar::xRooHypoSpace::findlimit(const char *opt, double relUncert, unsigned
    sOpt.ReplaceAll("visualize", "");
    std::shared_ptr<TGraphErrors> gr = graph(sOpt + " readonly");
    if (visualize) {
-      auto gra = graphs(sOpt.Contains("toys") ? "pcls readonly toys" : "pcls readonly");
+      TString toyConf = sOpt.Contains("toys") ? sOpt(sOpt.Index("toys"),(sOpt.Index(" ",sOpt.Index("toys"))==-1 ? sOpt.Length() : sOpt.Index(" ",sOpt.Index("toys")))-sOpt.Index("toys")) : TString("");
+      auto gra = graphs(TString("pcls readonly") + toyConf);
       if (gra) {
          if (!gPad)
             gra->Draw(); // in 6.28 DrawClone wont make the gPad defined :( ... so Draw then clear and Draw Clone
          gPad->Clear();
-         gra->DrawClone("A")->SetBit(kCanDelete);
+         auto gra2 = static_cast<TMultiGraph *>(gra->DrawClone("A"));
+         gra2->SetBit(kCanDelete);
+         gra2->SetMinimum(1e-9);
+         gra2->SetMaximum(1);
          gPad->RedrawAxis();
-         gra->GetHistogram()->SetMinimum(1e-9);
-         gra->GetHistogram()->GetYaxis()->SetRangeUser(1e-9, 1);
-         gPad->Modified();
+         gPad->GetCanvas()->Paint();
+         gPad->GetCanvas()->Update();
 #if ROOT_VERSION_CODE >= ROOT_VERSION(6, 30, 00)
          gPad->GetCanvas()->ResetUpdated(); // stops previous canvas being replaced in a jupyter notebook
 #endif
@@ -1450,7 +1356,7 @@ xRooNLLVar::xRooHypoSpace::findlimit(const char *opt, double relUncert, unsigned
       if (!gr || gr->GetN() < 1) {
          if (maxTries == 0 || std::isnan(AddPoint(TString::Format("%s=%g", v->GetName(), muMin)).getVal(sOpt).first)) {
             // first point failed ... give up
-            Error("findlimit", "Problem evaluating %s @ %s=%g", sOpt.Data(), v->GetName(), muMin);
+            ::Error("findlimit", "Problem evaluating First Point %s @ %s=%g (maxTries=%d)", sOpt.Data(), v->GetName(), muMin,maxTries);
             return std::pair(std::numeric_limits<double>::quiet_NaN(), 0.);
          }
          gr.reset();
@@ -1486,7 +1392,8 @@ xRooNLLVar::xRooHypoSpace::findlimit(const char *opt, double relUncert, unsigned
 
       if (maxTries == 0 || std::isnan(AddPoint(TString::Format("%s=%g", v->GetName(), nextPoint)).getVal(sOpt).first)) {
          // second point failed ... give up
-         Error("findlimit", "Problem evaluating %s @ %s=%g", sOpt.Data(), v->GetName(), nextPoint);
+         ::Error("xRooHypoSpace::findlimit", "Problem evaluating Second Point %s @ %s=%g", sOpt.Data(), v->GetName(),
+                 nextPoint);
          return std::pair(std::numeric_limits<double>::quiet_NaN(), 0.);
       }
       gr.reset();
@@ -1548,14 +1455,15 @@ xRooNLLVar::xRooHypoSpace::findlimit(const char *opt, double relUncert, unsigned
    // got here need a new point .... evaluate the estimated lim location +/- the relUncert (signed error takes care of
    // direction)
 
+   if (maxTries == 0) {
+      ::Warning("xRooHypoSpace::findlimit", "Reached max number of point evaluations");
+      return lim;
+   }
+
    ::Info("xRooHypoSpace::findlimit", "%s -- Testing new point @ %s=%g (delta=%g)", sOpt.Data(), v->GetName(),
           nextPoint, lim.second);
-   if (maxTries == 0 || std::isnan(AddPoint(TString::Format("%s=%g", v->GetName(), nextPoint)).getVal(sOpt).first)) {
-      if (maxTries == 0) {
-         Warning("findlimit", "Reached max number of point evaluations");
-      } else {
-         Error("findlimit", "Problem evaluating %s @ %s=%g", sOpt.Data(), v->GetName(), nextPoint);
-      }
+   if (std::isnan(AddPoint(TString::Format("%s=%g", v->GetName(), nextPoint)).getVal(sOpt).first)) {
+      ::Error("xRooHypoSpace::findlimit", "Problem evaluating %s @ %s=%g", sOpt.Data(), v->GetName(), nextPoint);
       return lim;
    }
    gr.reset();
@@ -1725,10 +1633,13 @@ void xRooNLLVar::xRooHypoSpace::Draw(Option_t *opt)
          gPad->Clear();
       }
       if (gra) {
+         if (!gPad)
+            TCanvas::MakeDefCanvas();
          auto gra2 = static_cast<TMultiGraph *>(gra->DrawClone(sOpt.Contains("same") ? "" : "A"));
          gra2->SetBit(kCanDelete);
          if (sOpt.Contains("pcls") || sOpt.Contains("pnull")) {
-            gra2->GetHistogram()->SetMinimum(1e-6);
+            gra2->SetMinimum(1e-6);
+            gra2->SetMaximum(1);
          }
          if (gPad) {
             gPad->RedrawAxis();
@@ -1817,9 +1728,9 @@ void xRooNLLVar::xRooHypoSpace::Draw(Option_t *opt)
       minMax.second = std::max(minMax.second, val);
    }
    if (minMax.first < std::numeric_limits<double>::infinity())
-      out->GetHistogram()->SetMinimum(minMax.first);
+      out->SetMinimum(minMax.first);
    if (minMax.second > -std::numeric_limits<double>::infinity())
-      out->GetHistogram()->SetMaximum(minMax.second);
+      out->SetMaximum(minMax.second);
 
    TGraph *badPoints = nullptr;
 

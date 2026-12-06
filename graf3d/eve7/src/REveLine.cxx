@@ -12,16 +12,21 @@
 #include <ROOT/REveLine.hxx>
 #include <ROOT/REveProjectionManager.hxx>
 #include <ROOT/REveRenderData.hxx>
+#include <ROOT/REveTrans.hxx>
 
 #include "TClass.h"
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
 /** \class REveLine
 \ingroup REve
 An arbitrary polyline with fixed line and marker attributes.
+
+The render data is one entry, `pos`, f32 x 3: the fSize points, primitive
+line strip. The client draws the segments between consecutive points; a
+projected track gives `pos` one range per piece, see REveTrackProjected.
 */
 
 Bool_t REveLine::fgDefaultSmooth = kFALSE;
@@ -280,7 +285,7 @@ TClass* REveLine::ProjectedClass(const REveProjection*) const
 
 //------------------------------------------------------------------------------
 
-Int_t REveLine::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
+Int_t REveLine::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
    Int_t ret = REvePointSet::WriteCoreJson(j, rnr_offset);
 
@@ -292,15 +297,20 @@ Int_t REveLine::WriteCoreJson(nlohmann::json &j, Int_t rnr_offset)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Virtual from REveElement. Prepares render data for binary streaming to client
+/// Write the render data entry `pos`, see the class description. A line
+/// without points has no render data.
 
 void REveLine::BuildRenderData()
 {
-   if (fSize > 0)
-   {
-      fRenderData = std::make_unique<REveRenderData>("makeTrack", 3*fSize);
-      fRenderData->PushV(&fPoints[0].fX, 3*fSize);
-   }
+   if (fSize <= 0)
+      return;
+
+   using RD = REveRenderData;
+   fRenderData = std::make_unique<RD>("makeTrack");
+   fRenderData->NewEntry("pos", RD::EType::kF32, 3)
+      .Role(RD::ERole::kVertex)
+      .Prim(RD::EPrim::kLineStrip)
+      .Push(&fPoints[0].fX, 3 * fSize);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -352,12 +362,10 @@ void REveLineProjected::SetProjection(REveProjectionManager* mng,
 
 void REveLineProjected::SetDepthLocal(Float_t d)
 {
-   SetDepthCommon(d, this, fBBox);
+   SetDepthCommon(d, this);
 
-   Int_t    n = fSize;
-   Float_t *p = & fPoints[0].fZ;
-   for (Int_t i = 0; i < n; ++i, p+=3)
-      *p = fDepth;
+   for (Int_t i = 0; i < fSize; ++i)
+      fPoints[i].fZ = fDepth;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -368,7 +376,8 @@ void REveLineProjected::UpdateProjection()
 {
    REveProjection& proj = * fManager->GetProjection();
    REveLine      & als  = * dynamic_cast<REveLine*>(fProjectable);
-   REveTrans      *tr   =   als.PtrMainTrans(kFALSE);
+   REveTrans mt;
+   const REveTrans *tr = fManager->GetModelTrans(&als, mt);
 
    Int_t n = als.GetSize();
    Reset(n);

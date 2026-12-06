@@ -24,14 +24,14 @@ using TBuffer3D mechanism.
 #include "TAttLine.h"
 #include "TAttFill.h"
 #include "TVirtualPad.h"
+#include "TStopwatch.h"
 #include "TCanvas.h"
 #include "TCanvasImp.h"
-#include "TH2F.h"
 #include "TF1.h"
 #include "TGraph.h"
+#include "TImage.h"
 #include "TPluginManager.h"
 #include "TVirtualPadEditor.h"
-#include "TStopwatch.h"
 
 #include "TPolyMarker3D.h"
 
@@ -42,22 +42,28 @@ using TBuffer3D mechanism.
 #include "TGeoManager.h"
 #include "TGeoTrack.h"
 #include "TGeoOverlap.h"
-#include "TGeoChecker.h"
 #include "TGeoPhysicalNode.h"
 #include "TGeoPolygon.h"
 #include "TGeoCompositeShape.h"
 #include "TGeoShapeAssembly.h"
 #include "TGeoPainter.h"
 #include "TMath.h"
-
-#include "X3DBuffer.h"
+#include "TVirtualGeoChecker.h"
 
 #include "TBuffer3D.h"
 #include "TBuffer3DTypes.h"
 #include "TVirtualViewer3D.h"
-#include "TVirtualX.h"
 
-ClassImp(TGeoPainter);
+#include <cstring>
+
+namespace {
+
+bool IsX3DViewer(const TVirtualViewer3D *viewer)
+{
+   return viewer && viewer->IsA() && std::strcmp(viewer->IsA()->GetName(), "TViewerX3D") == 0;
+}
+
+} // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Default constructor.
@@ -98,7 +104,6 @@ TGeoPainter::TGeoPainter(TGeoManager *manager) : TVirtualGeoPainter(manager)
    memset(&fCheckedBox[0], 0, 6 * sizeof(Double_t));
 
    fCheckedNode = fGeoManager->GetTopNode();
-   fChecker = new TGeoChecker(fGeoManager);
    fIsEditable = kFALSE;
    DefineColors();
 }
@@ -107,8 +112,6 @@ TGeoPainter::TGeoPainter(TGeoManager *manager) : TVirtualGeoPainter(manager)
 
 TGeoPainter::~TGeoPainter()
 {
-   if (fChecker)
-      delete fChecker;
    delete fVisVolumes;
    delete fGlobal;
    delete fBuffer;
@@ -120,9 +123,10 @@ TGeoPainter::~TGeoPainter()
 
 void TGeoPainter::AddSize3D(Int_t numpoints, Int_t numsegs, Int_t numpolys)
 {
-   gSize3D.numPoints += numpoints;
-   gSize3D.numSegs += numsegs;
-   gSize3D.numPolys += numpolys;
+   // Legacy no-op kept for the obsolete x3d sizing interface.
+   (void)numpoints;
+   (void)numsegs;
+   (void)numpolys;
 }
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a primary TGeoTrack.
@@ -190,70 +194,6 @@ void TGeoPainter::BombTranslation(const Double_t *tr, Double_t *bombtr)
       return;
    default: return;
    }
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Check pushes and pulls needed to cross the next boundary with respect to the
-/// position given by FindNextBoundary. If radius is not mentioned the full bounding
-/// box will be sampled.
-
-void TGeoPainter::CheckBoundaryErrors(Int_t ntracks, Double_t radius)
-{
-   fChecker->CheckBoundaryErrors(ntracks, radius);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Check the boundary errors reference file created by CheckBoundaryErrors method.
-/// The shape for which the crossing failed is drawn with the starting point in red
-/// and the extrapolated point to boundary (+/- failing push/pull) in yellow.
-
-void TGeoPainter::CheckBoundaryReference(Int_t icheck)
-{
-   fChecker->CheckBoundaryReference(icheck);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Geometry checking method (see: TGeoManager::CheckGeometry())
-
-void TGeoPainter::CheckGeometryFull(Bool_t checkoverlaps, Bool_t checkcrossings, Int_t ntracks, const Double_t *vertex)
-{
-   fChecker->CheckGeometryFull(checkoverlaps, checkcrossings, ntracks, vertex);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Geometry checking method (see TGeoChecker).
-
-void TGeoPainter::CheckGeometry(Int_t nrays, Double_t startx, Double_t starty, Double_t startz) const
-{
-   fChecker->CheckGeometry(nrays, startx, starty, startz);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Check overlaps for the top volume of the geometry, within a limit OVLP.
-
-void TGeoPainter::CheckOverlaps(const TGeoVolume *vol, Double_t ovlp, Option_t *option) const
-{
-   fChecker->CheckOverlaps(vol, ovlp, option);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Check current point in the geometry.
-
-void TGeoPainter::CheckPoint(Double_t x, Double_t y, Double_t z, Option_t *option, Double_t safety)
-{
-   fChecker->CheckPoint(x, y, z, option, safety);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Test for shape navigation methods. Summary for test numbers:
-///  - 1: DistFromInside/Outside. Sample points inside the shape. Generate
-///    directions randomly in cos(theta). Compute DistFromInside and move the
-///    point with bigger distance. Compute DistFromOutside back from new point.
-///    Plot d-(d1+d2)
-
-void TGeoPainter::CheckShape(TGeoShape *shape, Int_t testNo, Int_t nsamples, Option_t *option)
-{
-   fChecker->CheckShape(shape, testNo, nsamples, option);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1007,6 +947,11 @@ void TGeoPainter::DrawCurrentPoint(Int_t color)
       return;
    if (!gPad->GetView())
       return;
+
+   TVirtualViewer3D *viewer = gPad->GetViewer3D();
+   if (!viewer || IsX3DViewer(viewer))
+      return;
+
    TPolyMarker3D *pm = new TPolyMarker3D();
    pm->SetMarkerColor(color);
    const Double_t *point = fGeoManager->GetCurrentPoint();
@@ -1176,16 +1121,6 @@ const char *TGeoPainter::GetVolumeInfo(const TGeoVolume *volume, Int_t /*px*/, I
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Create/return geometry checker.
-
-TGeoChecker *TGeoPainter::GetChecker()
-{
-   if (!fChecker)
-      fChecker = new TGeoChecker(fGeoManager);
-   return fChecker;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 /// Get the current view angles.
 
 void TGeoPainter::GetViewAngles(Double_t &longitude, Double_t &latitude, Double_t &psi)
@@ -1235,14 +1170,6 @@ void TGeoPainter::GrabFocus(Int_t nfr, Double_t dlong, Double_t dlat, Double_t d
    view->MoveFocus(&fCheckedBox[0], fCheckedBox[3], fCheckedBox[4], fCheckedBox[5], nframes, dlong, dlat, dpsi);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// Generate a lego plot fot the top volume, according to option.
-
-TH2F *TGeoPainter::LegoPlot(Int_t ntheta, Double_t themin, Double_t themax, Int_t nphi, Double_t phimin,
-                            Double_t phimax, Double_t rmin, Double_t rmax, Option_t *option)
-{
-   return fChecker->LegoPlot(ntheta, themin, themax, nphi, phimin, phimax, rmin, rmax, option);
-}
 ////////////////////////////////////////////////////////////////////////////////
 /// Convert a local vector according view rotation matrix
 
@@ -1671,57 +1598,32 @@ void TGeoPainter::PaintPhysicalNode(TGeoPhysicalNode *node, Option_t *option)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Print overlaps (see TGeoChecker::PrintOverlaps())
-
-void TGeoPainter::PrintOverlaps() const
-{
-   fChecker->PrintOverlaps();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Text progress bar.
-
-void TGeoPainter::OpProgress(const char *opname, Long64_t current, Long64_t size, TStopwatch *watch, Bool_t last,
-                             Bool_t refresh, const char *msg)
-{
-   fChecker->OpProgress(opname, current, size, watch, last, refresh, msg);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Draw random points in the bounding box of a volume.
-
-void TGeoPainter::RandomPoints(const TGeoVolume *vol, Int_t npoints, Option_t *option)
-{
-   fChecker->RandomPoints((TGeoVolume *)vol, npoints, option);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Shoot nrays in the current drawn geometry
-
-void TGeoPainter::RandomRays(Int_t nrays, Double_t startx, Double_t starty, Double_t startz, const char *target_vol,
-                             Bool_t check_norm)
-{
-   fChecker->RandomRays(nrays, startx, starty, startz, target_vol, check_norm);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 /// Raytrace current drawn geometry
 
-void TGeoPainter::Raytrace(Option_t *)
+void TGeoPainter::Raytrace(Option_t *opt)
 {
-   if (!gPad || gPad->IsBatch())
-      return;
-   TView *view = gPad->GetView();
+   TView *view = gPad ? gPad->GetView() : nullptr;
    if (!view)
       return;
+
+   auto &parent = *gPad;
+
+   auto img = dynamic_cast<TImage *>(parent.GetListOfPrimitives()->FindObject("RayTrace"));
+   if (img) {
+      parent.GetListOfPrimitives()->Remove(img);
+      delete img;
+   }
+
+   // only cleanup image
+   if (opt && !strcmp(opt, "cleanup"))
+      return;
+
    Int_t rtMode = fGeoManager->GetRTmode();
    TGeoVolume *top = fGeoManager->GetTopVolume();
    if (top != fTopVolume)
       fGeoManager->SetTopVolume(fTopVolume);
    if (!view->IsPerspective())
       view->SetPerspective();
-   gVirtualX->SetMarkerSize(1);
-   gVirtualX->SetMarkerStyle(1);
    Bool_t inclipst = kFALSE;
    Double_t krad = TMath::DegToRad();
    Double_t lat = view->GetLatitude();
@@ -1764,13 +1666,11 @@ void TGeoPainter::Raytrace(Option_t *)
    fGeoManager->DoBackupState();
    if (fClippingShape)
       inclipst = fClippingShape->Contains(cop);
-   Int_t px, py;
    Double_t xloc, yloc, modloc;
-   Int_t pxmin, pxmax, pymin, pymax;
-   pxmin = gPad->UtoAbsPixel(0);
-   pxmax = gPad->UtoAbsPixel(1);
-   pymin = gPad->VtoAbsPixel(1);
-   pymax = gPad->VtoAbsPixel(0);
+   Int_t pxmin = parent.UtoAbsPixel(0);
+   Int_t pxmax = parent.UtoAbsPixel(1);
+   Int_t pymin = parent.VtoAbsPixel(1);
+   Int_t pymax = parent.VtoAbsPixel(0);
    TGeoNode *next = nullptr;
    TGeoNode *nextnode = nullptr;
    Double_t step, steptot;
@@ -1778,35 +1678,71 @@ void TGeoPainter::Raytrace(Option_t *)
    const Double_t *point = fGeoManager->GetCurrentPoint();
    Double_t *ppoint = (Double_t *)point;
    Double_t tosource[3];
-   Double_t calf;
    Double_t phi = 45. * krad;
    tosource[0] = -dir[0] * TMath::Cos(phi) + dir[1] * TMath::Sin(phi);
    tosource[1] = -dir[0] * TMath::Sin(phi) - dir[1] * TMath::Cos(phi);
    tosource[2] = -dir[2];
 
+   auto checker = fGeoManager->GetGeomChecker();
+
+   img = TImage::Create();
+   if (!img) {
+      Error("Raytrace", "Fail to create TImage instance for painting");
+      return;
+   }
+
+   img->SetName("RayTrace");
+
+   Int_t image_width = pxmax - pxmin;
+   Int_t image_height = pymax - pymin;
+
+   std::vector<Double_t> arr(image_width * image_height, 0);
+   img->SetImage(arr.data(), image_width, image_height);
+
+   img->SetPaletteEnabled(kFALSE);
+   img->SetEditable(kTRUE); // suppress zooming
+   img->BeginPaint(kTRUE);
+
+   auto argb = img->GetArgbArray();
+   if (!argb) {
+      Error("Raytrace", "ARGB array of image is not present");
+      delete img;
+      return;
+   }
+
+   Int_t root_color_index = parent.GetFillColor();
+   TColor *rootcolor = gROOT->GetColor(root_color_index);
+
+   for (Int_t px = 0; px < image_width; px++)
+      for (Int_t py = 0; py < image_height; py++) {
+         argb[py * image_width + px] =
+            0xFF << 24 |
+            ((UInt_t) (rootcolor->GetRed() * 255) << 16) |
+            ((UInt_t) (rootcolor->GetGreen() * 255) << 8) |
+            ((UInt_t) (rootcolor->GetBlue() * 255));
+      }
+
    Bool_t done;
    //   Int_t istep;
-   Int_t base_color, color;
-   Double_t light;
+   Int_t base_color;
    Double_t stemin = 0, stemax = TGeoShape::Big();
-   TPoint *pxy = new TPoint[1];
    TGeoVolume *nextvol;
    Int_t up;
    Int_t ntotal = pxmax * pymax;
    Int_t nrays = 0;
-   TStopwatch *timer = new TStopwatch();
-   timer->Start();
-   for (px = pxmin; px < pxmax; px++) {
-      for (py = pymin; py < pymax; py++) {
+   TStopwatch timer;
+   timer.Start();
+   for (Int_t px = pxmin; px < pxmax; px++) {
+      for (Int_t py = pymin; py < pymax; py++) {
          if ((nrays % 100) == 0)
-            OpProgress("Raytracing", nrays, ntotal, timer, kFALSE);
+            checker->OpProgress("Raytracing", nrays, ntotal, &timer, kFALSE);
          nrays++;
          base_color = 1;
          steptot = 0;
          Bool_t inclip = inclipst;
-         xloc = gPad->AbsPixeltoX(pxmin + pxmax - px);
+         xloc = parent.AbsPixeltoX(pxmin + pxmax - px);
          xloc = xloc * du - u0;
-         yloc = gPad->AbsPixeltoY(pymin + pymax - py);
+         yloc = parent.AbsPixeltoY(pymin + pymax - py);
          yloc = yloc * dv - v0;
          modloc = TMath::Sqrt(xloc * xloc + yloc * yloc + dproj * dproj);
          local[0] = xloc / modloc;
@@ -1918,29 +1854,32 @@ void TGeoPainter::Raytrace(Option_t *)
             if (!norm)
                continue;
          }
-         calf = norm[0] * tosource[0] + norm[1] * tosource[1] + norm[2] * tosource[2];
-         light = TMath::Abs(calf);
-         color = GetColor(base_color, light);
-         // Now we know the color of the pixel, just draw it
-         gVirtualX->SetMarkerColor(color);
-         pxy[0].fX = px;
-         pxy[0].fY = py;
-         gVirtualX->DrawPolyMarker(1, pxy);
+         Double_t calf = norm[0] * tosource[0] + norm[1] * tosource[1] + norm[2] * tosource[2];
+
+         Double_t light = TMath::Abs(calf);
+         Int_t color = GetColor(base_color, light);
+
+         if (color != root_color_index) {
+            rootcolor = gROOT->GetColor(color);
+            root_color_index = color;
+         }
+         if (rootcolor)
+            argb[(py - pymin) * image_width + (px - pxmin)] =
+               0xFF << 24 |
+               ((UInt_t) (rootcolor->GetRed() * 255) << 16) |
+               ((UInt_t) (rootcolor->GetGreen() * 255) << 8) |
+               ((UInt_t) (rootcolor->GetBlue() * 255));
       }
    }
-   delete[] pxy;
-   timer->Stop();
-   fChecker->OpProgress("Raytracing", nrays, ntotal, timer, kTRUE);
-   delete timer;
-}
+   timer.Stop();
+   checker->OpProgress("Raytracing", nrays, ntotal, &timer, kTRUE);
 
-////////////////////////////////////////////////////////////////////////////////
-/// Shoot npoints randomly in a box of 1E-5 around current point.
-/// Return minimum distance to points outside.
+   img->EndPaint();
 
-TGeoNode *TGeoPainter::SamplePoints(Int_t npoints, Double_t &dist, Double_t epsil, const char *g3path)
-{
-   return fChecker->SamplePoints(npoints, dist, epsil, g3path);
+   img->SetBit(kCanDelete);
+
+   parent.Add(img, "x");
+   parent.Modified();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1999,23 +1938,6 @@ void TGeoPainter::SetNsegments(Int_t nseg)
       return;
    fNsegments = nseg;
    ModifiedPad();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Set number of points to be generated on the shape outline when checking for overlaps.
-
-void TGeoPainter::SetNmeshPoints(Int_t npoints)
-{
-   fChecker->SetNmeshPoints(npoints);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Select a node to be checked for overlaps. All overlaps not involving it will
-/// be ignored.
-
-void TGeoPainter::SetCheckedNode(TGeoNode *node)
-{
-   fChecker->SetSelectedNode(node);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2165,30 +2087,6 @@ Int_t TGeoPainter::ShapeDistancetoPrimitive(const TGeoShape *shape, Int_t numpoi
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Check time of finding "Where am I" for n points.
-
-void TGeoPainter::Test(Int_t npoints, Option_t *option)
-{
-   fChecker->Test(npoints, option);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Geometry overlap checker based on sampling.
-
-void TGeoPainter::TestOverlaps(const char *path)
-{
-   fChecker->TestOverlaps(path);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Check voxels efficiency per volume.
-
-Bool_t TGeoPainter::TestVoxels(TGeoVolume *vol)
-{
-   return fChecker->TestVoxels(vol);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 /// Get the new 'unbombed' translation vector according current exploded view mode.
 
 void TGeoPainter::UnbombTranslation(const Double_t *tr, Double_t *bombtr)
@@ -2213,12 +2111,4 @@ void TGeoPainter::UnbombTranslation(const Double_t *tr, Double_t *bombtr)
       return;
    default: return;
    }
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/// Compute weight [kg] of the current volume.
-
-Double_t TGeoPainter::Weight(Double_t precision, Option_t *option)
-{
-   return fChecker->Weight(precision, option);
 }

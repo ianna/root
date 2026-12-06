@@ -41,10 +41,10 @@ public:
 
    const Float_t* GetVertex(Int_t i) const { return fVertices[i]; }
 
-   // For TAttBBox:
+   // From REveElement:
    void ComputeBBox() override;
 
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
    void BuildRenderData() override;
    // Projectable:
    TClass* ProjectedClass(const REveProjection* p) const override;
@@ -76,9 +76,9 @@ public:
    ~REveBoxProjected() override;
 
    void BuildRenderData() override;
-   Int_t WriteCoreJson(nlohmann::json &j, Int_t rnr_offset) override;
+   Int_t WriteCoreJson(REveJson &j, Int_t rnr_offset) override;
 
-   // For TAttBBox:
+   // From REveElement:
    void ComputeBBox() override;
 
    Bool_t GetDebugCornerPoints();

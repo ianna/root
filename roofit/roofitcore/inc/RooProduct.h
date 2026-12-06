@@ -37,7 +37,7 @@ public:
 
   void addTerm(RooAbsArg* term);
 
-  TObject* clone(const char* newname) const override { return new RooProduct(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooProduct(*this, newname); }
   bool forceAnalyticalInt(const RooAbsArg& dep) const override ;
   Int_t getAnalyticalIntegralWN(RooArgSet& allVars, RooArgSet& analVars,
                                                    const RooArgSet* normSet,
@@ -60,8 +60,6 @@ public:
   std::list<double>* plotSamplingHint(RooAbsRealLValue& /*obs*/, double /*xlo*/, double /*xhi*/) const override ;
   bool isBinnedDistribution(const RooArgSet& obs) const override ;
 
-  CacheMode canNodeBeCached() const override { return RooAbsArg::NotAdvised ; } ;
-  void setCacheAndTrackHints(RooArgSet&) override ;
 
 protected:
 
@@ -78,7 +76,7 @@ protected:
       RooArgList _ownedList ;
       RooArgList containedArgs(Action) override ;
   };
-  mutable RooObjCacheManager _cacheMgr ; //! The cache manager
+  mutable RooObjCacheManager _cacheMgr ; ///<! The cache manager
 
 
   double calculate(const RooArgList& partIntList) const;
@@ -87,7 +85,7 @@ protected:
 
   const char* makeFPName(const char *pfx,const RooArgSet& terms) const ;
   ProdMap* groupProductTerms(const RooArgSet&) const;
-  Int_t getPartIntList(const RooArgSet* iset, const char *rangeName=nullptr) const;
+  Int_t getPartIntList(const RooArgSet *iset, const char *isetRange = nullptr) const;
 
   ClassDefOverride(RooProduct,3) // Product of RooAbsReal and/or RooAbsCategory terms
 };

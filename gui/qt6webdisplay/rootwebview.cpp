@@ -1,6 +1,5 @@
 // Author: Sergey Linev <S.Linev@gsi.de>
 // Date: 2017-06-29
-// Warning: This is part of the ROOT 7 prototype! It will change without notice. It might trigger earthquakes. Feedback is welcome!
 
 /*************************************************************************
  * Copyright (C) 1995-2023, Rene Brun and Fons Rademakers.               *
@@ -65,14 +64,11 @@ void RootWebView::dropEvent(QDropEvent* event)
 
 void RootWebView::closeEvent(QCloseEvent *)
 {
-   page()->runJavaScript("if (window && window.onqt5unload) window.onqt5unload();");
+   page()->runJavaScript("if (window && window.onqt6unload) window.onqt6unload();");
 }
 
 void RootWebView::onLoadStarted()
 {
-   // page()->runJavaScript("var jsroot_qt5_identifier = true;");
-   // page()->runJavaScript("window.jsroot_qt5_identifier = true;");
-   // page()->runJavaScript("console.log('window type = ' + typeof window + '  1: ' + typeof jsroot_qt5_identifier + '   2: ' +  typeof window.jsroot_qt5_identifier);");
 }
 
 void RootWebView::onWindowCloseRequested()

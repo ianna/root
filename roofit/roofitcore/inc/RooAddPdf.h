@@ -22,7 +22,6 @@
 #include "RooAICRegistry.h"
 #include "RooObjCacheManager.h"
 #include "RooNameReg.h"
-#include "RooTrace.h"
 
 #include <vector>
 #include <list>
@@ -33,7 +32,7 @@ class AddCacheElem;
 class RooAddPdf : public RooAbsPdf {
 public:
 
-  RooAddPdf() : _projCacheMgr(this,10) { TRACE_CREATE; }
+  RooAddPdf() : _projCacheMgr(this,10) {}
   RooAddPdf(const char *name, const char *title=nullptr);
   RooAddPdf(const char *name, const char *title,
             RooAbsPdf& pdf1, RooAbsPdf& pdf2, RooAbsReal& coef1) ;
@@ -41,8 +40,8 @@ public:
   RooAddPdf(const char *name, const char *title, const RooArgList& pdfList, const RooArgList& coefList, bool recursiveFraction=false) ;
 
   RooAddPdf(const RooAddPdf& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooAddPdf(*this,newname) ; }
-  ~RooAddPdf() override { TRACE_DESTROY; }
+  TObject* clone(const char* newname=nullptr) const override { return new RooAddPdf(*this,newname) ; }
+  ~RooAddPdf() override {}
 
   bool checkObservables(const RooArgSet* nset) const override;
 
@@ -50,7 +49,8 @@ public:
   bool forceAnalyticalInt(const RooAbsArg& /*dep*/) const override {
     return true ;
   }
-  Int_t getAnalyticalIntegralWN(RooArgSet& allVars, RooArgSet& numVars, const RooArgSet* normSet, const char* rangeName=nullptr) const override;
+  Int_t getAnalyticalIntegralWN(RooArgSet &allVars, RooArgSet &analVars, const RooArgSet *normSet,
+                                const char *rangeName = nullptr) const override;
   double analyticalIntegralWN(Int_t code, const RooArgSet* normSet, const char* rangeName=nullptr) const override;
   bool selfNormalized() const override {
     // P.d.f is self normalized
@@ -90,8 +90,6 @@ public:
 
   void printMetaArgs(std::ostream& os) const override;
 
-  CacheMode canNodeBeCached() const override { return RooAbsArg::NotAdvised ; };
-  void setCacheAndTrackHints(RooArgSet&) override;
 
   std::unique_ptr<RooAbsArg> compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext & ctx) const override;
 
@@ -105,7 +103,7 @@ public:
   mutable std::vector<double> _coefCache; ///<! Transient cache with transformed values of coefficients
 
 
-  mutable RooObjCacheManager _projCacheMgr ;  //! Manager of cache with coefficient projections and transformations
+  mutable RooObjCacheManager _projCacheMgr ;  ///<! Manager of cache with coefficient projections and transformations
   AddCacheElem* getProjCache(const RooArgSet* nset, const RooArgSet* iset=nullptr) const ;
   void updateCoefficients(AddCacheElem& cache, const RooArgSet* nset, bool syncCoefValues=true) const ;
 
@@ -128,13 +126,13 @@ public:
 
   RooListProxy _pdfList ;   ///<  List of component PDFs
   RooListProxy _coefList ;  ///<  List of coefficients
-  mutable RooArgList* _snormList{nullptr};  ///<!  List of supplemental normalization factors
+  RooArgList *_snormList{nullptr}; ///<!  List of supplemental normalization factors
 
   bool _haveLastCoef = false;  ///<  Flag indicating if last PDFs coefficient was supplied in the constructor
   bool _allExtendable = false; ///<  Flag indicating if all PDF components are extendable
   bool _recursive = false;     ///<  Flag indicating is fractions are treated recursively
 
-  mutable Int_t _coefErrCount ; ///<! Coefficient error counter
+  mutable Int_t _coefErrCount = 0; ///<! Coefficient error counter
 
   bool redirectServersHook(const RooAbsCollection&, bool, bool, bool) override;
 
@@ -145,8 +143,6 @@ private:
 
   void finalizeConstruction();
   void materializeRefCoefNormFromAttribute() const;
-  inline void setRecursiveFraction(bool recursiveFraction) { _recursive = recursiveFraction; }
-  inline void setAllExtendable(bool allExtendable) { _allExtendable = allExtendable; }
 
   ClassDefOverride(RooAddPdf,5) // PDF representing a sum of PDFs
 };

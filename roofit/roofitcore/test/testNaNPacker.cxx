@@ -11,6 +11,9 @@
 #include <RooRandom.h>
 #include <RooRealSumPdf.h>
 #include <RooRealVar.h>
+#include <RooWorkspace.h>
+
+#include <TMath.h>
 
 #include "gtest_wrapper.h"
 
@@ -106,7 +109,8 @@ TEST(RooNaNPacker, CanPackStuffIntoNaNs)
 // Demonstrate value preserving behavior after arithmetic on packed NaNs.
 TEST(RooNaNPacker, PackedNaNPreservedAfterArithmetic)
 {
-   RooNaNPacker rnp, rnp2;
+   RooNaNPacker rnp;
+   RooNaNPacker rnp2;
    rnp.setPayload(1.337f);
    EXPECT_TRUE(rnp.isNaNWithPayload());
 
@@ -169,26 +173,7 @@ TEST(RooNaNPacker, FitSimpleLinear)
    EXPECT_NEAR(a1.getVal(), 12., a1.getError());
 }
 
-class TestForDifferentBackends : public testing::TestWithParam<std::tuple<RooFit::EvalBackend>> {
-public:
-   TestForDifferentBackends() : _evalBackend{RooFit::EvalBackend::Legacy()} {}
-
-private:
-   void SetUp() override
-   {
-      RooRandom::randomGenerator()->SetSeed(1337ul);
-      _evalBackend = std::get<0>(GetParam());
-      _changeMsgLvl = std::make_unique<RooHelpers::LocalChangeMsgLevel>(RooFit::WARNING);
-   }
-
-   void TearDown() override { _changeMsgLvl.reset(); }
-
-protected:
-   RooFit::EvalBackend _evalBackend;
-
-private:
-   std::unique_ptr<RooHelpers::LocalChangeMsgLevel> _changeMsgLvl;
-};
+using TestForDifferentBackends = RooFitEvalBackendTest;
 
 /// Fit a parabola, where parameters are set up such that negative function values are obtained.
 /// The minimiser needs to recover from that.
@@ -253,13 +238,100 @@ TEST_P(TestForDifferentBackends, FitParabola)
 }
 
 INSTANTIATE_TEST_SUITE_P(RooNaNPacker, TestForDifferentBackends, testing::Values(ROOFIT_EVAL_BACKENDS),
-                         [](testing::TestParamInfo<TestForDifferentBackends::ParamType> const &paramInfo) {
-                            std::stringstream ss;
-                            ss << "EvalBackend" << std::get<0>(paramInfo.param).name();
-                            return ss.str();
-                         });
+                         EvalBackendParamName{});
 
 #undef BATCH_MODE_VALS
+
+#ifdef ROOFIT_CUDA
+/// Verify that the CUDA implementation of the NLL reduction reports
+/// evaluation errors exactly like the CPU implementation: the accumulated
+/// "badness" of non-positive pdf values is packed into the returned NaN so
+/// the minimizer can recover, and zero-weight events are skipped.
+TEST(RooNaNPacker, CudaEvalErrorParity)
+{
+   using namespace RooFit;
+
+   RooRealVar x("x", "x", -10, 10);
+   RooRealVar a1("a1", "a1", 12., -10., 20.);
+   RooRealVar a2("a2", "a2", 1.1, -10., 20.);
+   RooGenericPdf pdf("pdf", "a1 + x + a2*x*x", {x, a1, a2});
+   std::unique_ptr<RooDataSet> data{pdf.generate(x, 10000)};
+
+   // We provoke a lot of evaluation errors in this test: don't log them.
+   const auto prevErrorLoggingMode = RooAbsReal::evalErrorLoggingMode();
+   RooAbsReal::setEvalErrorLoggingMode(RooAbsReal::Ignore);
+
+   // Move the parameters into a region where the pdf is negative for many
+   // events: both backends must return a NaN with the same packed "badness".
+   a1.setVal(-9.);
+   a2.setVal(-1.);
+   std::unique_ptr<RooAbsReal> nllCpu{pdf.createNLL(*data, EvalBackend::Cpu())};
+   const double valCpu = nllCpu->getVal();
+   std::unique_ptr<RooAbsReal> nllCuda{pdf.createNLL(*data, EvalBackend::Cuda())};
+   const double valCuda = nllCuda->getVal();
+
+   EXPECT_TRUE(RooNaNPacker::isNaNWithPayload(valCpu));
+   EXPECT_TRUE(RooNaNPacker::isNaNWithPayload(valCuda));
+   // The accumulation order differs between the backends, so the float
+   // payloads only agree within a relative tolerance.
+   EXPECT_THAT(RooNaNPacker::unpackNaN(valCuda), RelativeNear(RooNaNPacker::unpackNaN(valCpu), 1e-5));
+
+   // Zero-weight events must be skipped, even where the pdf is not positive.
+   a1.setVal(-9.);
+   a2.setVal(1.1); // pdf negative around x=0, positive for large x
+   RooRealVar w("w", "w", 0, 1);
+   RooDataSet wdata("wdata", "wdata", RooArgSet(x, w), WeightVar("w"));
+   for (int i = 0; i < 1000; ++i) {
+      x.setVal(5.0 + 4.0 * i / 1000.0); // pdf positive here
+      wdata.add(RooArgSet(x), 1.0);
+   }
+   x.setVal(0.0); // pdf negative here, but the events are weightless
+   for (int i = 0; i < 10; ++i) {
+      wdata.add(RooArgSet(x), 0.0);
+   }
+   std::unique_ptr<RooAbsReal> nllCpuW{pdf.createNLL(wdata, EvalBackend::Cpu())};
+   const double valCpuW = nllCpuW->getVal();
+   std::unique_ptr<RooAbsReal> nllCudaW{pdf.createNLL(wdata, EvalBackend::Cuda())};
+   const double valCudaW = nllCudaW->getVal();
+
+   EXPECT_TRUE(std::isfinite(valCpuW));
+   EXPECT_TRUE(std::isfinite(valCudaW));
+   EXPECT_THAT(valCudaW, RelativeNear(valCpuW, 1e-10));
+
+   RooAbsReal::setEvalErrorLoggingMode(prevErrorLoggingMode);
+}
+#endif // ROOFIT_CUDA
+
+/// A negative normalization integral is packed into the NaN as badness, also
+/// if the pdf is evaluated in logarithmic scale.
+TEST_P(TestForDifferentBackends, NegativeNormIntegralBadness)
+{
+   const auto prevErrorLoggingMode = RooAbsReal::evalErrorLoggingMode();
+   RooAbsReal::setEvalErrorLoggingMode(RooAbsReal::CollectErrors);
+   RooAbsReal::clearEvalErrorLog();
+
+   RooWorkspace ws;
+   ws.factory("Gaussian::gauss(x[0, -10, 10], mean[0, -5, 5], sigma[1, -5, 5])");
+   RooRealVar &x = *ws.var("x");
+   RooDataSet data{"data", "data", x};
+   for (double val : {0.1, -0.3, 1.5}) {
+      x.setVal(val);
+      data.add(x);
+   }
+
+   std::unique_ptr<RooAbsReal> nll{ws.pdf("gauss")->createNLL(data, _evalBackend)};
+   ws.var("sigma")->setVal(-1.0);
+   const double val = nll->getVal();
+
+   // Each event contributes the negative integral sqrt(2 pi) * sigma.
+   EXPECT_TRUE(RooNaNPacker::isNaNWithPayload(val));
+   EXPECT_NEAR(RooNaNPacker::unpackNaN(val), 3 * std::sqrt(2 * TMath::Pi()), 1e-5);
+   // Each event logs one error for the integral and one for the likelihood.
+   EXPECT_EQ(RooAbsReal::numEvalErrors(), 6);
+
+   RooAbsReal::clearEvalErrorLog();
+   RooAbsReal::setEvalErrorLoggingMode(prevErrorLoggingMode);
+}
 
 /// Make coefficients of RooAddPdf sum to more than 1. Fitter should recover from this.
 TEST(RooNaNPacker, FitAddPdf_DegenerateCoeff)

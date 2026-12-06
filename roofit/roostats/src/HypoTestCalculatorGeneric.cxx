@@ -32,6 +32,8 @@ ToyMCSampler as its TestStatSampler.
 
 #include "RooRandom.h"
 
+#include <memory>
+
 
 
 using namespace RooStats;
@@ -58,13 +60,26 @@ HypoTestCalculatorGeneric::HypoTestCalculatorGeneric(
    fAltToysSeed(0)
 {
    if(!sampler){
+      std::unique_ptr<const RooArgSet> altSnapshot{altModel.GetSnapshot()};
       fDefaultTestStat
          = new RatioOfProfiledLikelihoodsTestStat(*nullModel.GetPdf(),
                                                   *altModel.GetPdf(),
-                                                  altModel.GetSnapshot());
+                                                  altSnapshot.get());
 
-      fDefaultSampler = new ToyMCSampler(*fDefaultTestStat, 1000);
-      fTestStatSampler = fDefaultSampler;
+      auto toymcs = new ToyMCSampler(*fDefaultTestStat, 1000);
+      const bool dataIsBinned = dynamic_cast<const RooDataHist*>(fData);
+      if (dataIsBinned) {
+         // Ensure the ToyMCSampler generates toys with the same structure as the observed data.
+         // TODO: understand why this is needed only in the RooDataHist case,
+         // but results in backwards-incompatibility for RooDataSet, which
+         // manifests for example in the stressRooStats tests.
+         // See also: https://github.com/root-project/root/pull/20171
+         toymcs->SetProtoData(&data);
+      }
+      toymcs->SetGenerateBinned(dataIsBinned);  // if observed is RooDataHist -> generate RooDataHist toys
+
+      fDefaultSampler = toymcs;
+      fTestStatSampler = toymcs;
    }
 
 
@@ -106,8 +121,8 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
 
    // initial setup
    PreHook();
-   const_cast<ModelConfig*>(fNullModel)->GuessObsAndNuisance(*fData);
-   const_cast<ModelConfig*>(fAltModel)->GuessObsAndNuisance(*fData);
+   const_cast<ModelConfig*>(fNullModel)->GuessObsAndNuisance(*fData->get());
+   const_cast<ModelConfig*>(fAltModel)->GuessObsAndNuisance(*fData->get());
 
    std::unique_ptr<const RooArgSet> nullSnapshot {fNullModel->GetSnapshot()};
    if(nullSnapshot == nullptr) {
@@ -136,7 +151,6 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
    // check whether we have a ToyMCSampler and if so, keep a pointer to it
    ToyMCSampler* toymcs = dynamic_cast<ToyMCSampler*>(fTestStatSampler );
 
-
    // evaluate test statistic on data
    RooArgSet nullP(*nullSnapshot);
    double obsTestStat;
@@ -152,6 +166,7 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
       if (allTS->size()<=1) {
         allTS = nullptr; // don't save
       }
+
    }else{
       obsTestStat = fTestStatSampler->EvaluateTestStatistic(*const_cast<RooAbsData*>(fData), nullP);
    }
@@ -162,6 +177,16 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
    // must be set here)
    bothParams->assign(*saveAll);
 
+   // If the pdf is not extended, the generation of toy datasets will fail if
+   // the number of events requested per toy is not set. In that case, we
+   // generate the same number of events as in the observed data.
+   auto setNEventsIfNeeded = [&](RooFit::ModelConfig const *modelConfig) {
+      int nEventsPerToy = toymcs->nEventsPerToy();
+      auto *pdf = modelConfig->GetPdf();
+      if (nEventsPerToy == 0 && (!pdf->canBeExtended() || pdf->expectedEvents(modelConfig->GetObservables()) <= 0)) {
+         toymcs->SetNEventsPerToy(fData->sumEntries());
+      }
+   };
 
 
    // Generate sampling distribution for null
@@ -173,6 +198,8 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
    SamplingDistribution* samp_null = nullptr;
    RooDataSet* detOut_null = nullptr;
    if(toymcs) {
+      setNEventsIfNeeded(fNullModel);
+
       detOut_null = toymcs->GetSamplingDistributions(paramPointNull);
       if( detOut_null ) {
         samp_null = new SamplingDistribution( detOut_null->GetName(), detOut_null->GetTitle(), *detOut_null );
@@ -181,7 +208,9 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
           detOut_null= nullptr;
         }
       }
-   }else samp_null = fTestStatSampler->GetSamplingDistribution(paramPointNull);
+   } else {
+      samp_null = fTestStatSampler->GetSamplingDistribution(paramPointNull);
+   }
 
    // set parameters back
    bothParams->assign(*saveAll);
@@ -204,6 +233,8 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
          RooRandom::randomGenerator()->SetSeed(fAltToysSeed);
       }
 
+      setNEventsIfNeeded(fAltModel);
+
       detOut_alt = toymcs->GetSamplingDistributions(paramPointAlt);
       if( detOut_alt ) {
         samp_alt = new SamplingDistribution( detOut_alt->GetName(), detOut_alt->GetTitle(), *detOut_alt );
@@ -218,8 +249,9 @@ HypoTestResult* HypoTestCalculatorGeneric::GetHypoTest() const {
          RooRandom::randomGenerator()->SetSeed(prevSeed);
       }
 
-   }else samp_alt = fTestStatSampler->GetSamplingDistribution(paramPointAlt);
-
+   } else {
+      samp_alt = fTestStatSampler->GetSamplingDistribution(paramPointAlt);
+   }
 
    // create result
    string resultname = "HypoTestCalculator_result";

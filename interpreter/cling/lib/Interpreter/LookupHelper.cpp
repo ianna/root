@@ -16,12 +16,13 @@
 #include "cling/Utils/ParserStateRAII.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/LocInfoType.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Parse/Parser.h"
 #include "clang/Parse/RAIIObjectsForParser.h"
-#include "clang/Sema/Scope.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Overload.h"
+#include "clang/Sema/Scope.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/Template.h"
 #include "clang/Sema/TemplateDeduction.h"
@@ -81,12 +82,6 @@ namespace cling {
     //
     P.getActions().getDiagnostics().setSuppressAllDiagnostics(
                                       diagOnOff == LookupHelper::NoDiagnostics);
-    //
-    //  Tell Sema we are not in the process of doing an instantiation.
-    //  fSFINAETrap will reset any SFINAE error count of a SFINAE context from "above".
-    //  fSFINAETrap will reset this value to the previous one; the line below is overwriting
-    //  the value set by fSFINAETrap.
-    P.getActions().InNonInstantiationSFINAEContext = true;
     //
     //  Tell the parser to not attempt spelling correction.
     //
@@ -244,7 +239,7 @@ namespace cling {
             // Since we do not use this path for template handling, this
             // is not relevant for ROOT itself ....
             ASTContext &Context = S.getASTContext();
-            QualType T = Context.getTypedefType(typedefDecl);
+            QualType T = Context.getTypedefType(ElaboratedTypeKeyword::None, /*Qualifier=*/std::nullopt, typedefDecl);
             const TagType *TagTy = T->getAs<TagType>();
             if (TagTy) next = TagTy->getDecl();
           }
@@ -299,6 +294,14 @@ namespace cling {
         next = utils::Lookup::Named(&S, declName.substr(last, c + 1 - last), sofar);
         // If there is an ambiguity, we need to go the long route.
         if (next == (void *) -1) return false;
+        if (const auto *RD = dyn_cast_or_null<CXXRecordDecl>(next);
+            RD && RD->isInjectedClassName()) {
+          // We found an injected-class-name, which is not a scope.
+          // See [class.qual]p2.  Not skipping the injected-class-name, would
+          // lead to a wrong lookup result for "C::C" where C is a class name.
+          resultDecl = nullptr;
+          return true; // nothing found
+        }
         if (next) {
           resultDecl = next;
         }
@@ -479,7 +482,7 @@ namespace cling {
     // the ResolvedTypedef code paths.  Through that code path nothing is
     // taking the ROOT/Interpreter lock and since this code can modify the
     // interpreter, we do need to take lock.
-    LockCompilationDuringUserCodeExecutionRAII LCDUCER(*m_Interpreter);
+    InterpreterAccessRAII LockAccess(*m_Interpreter);
 
     // Could trigger deserialization of decls.
     Interpreter::PushTransactionRAII RAII(m_Interpreter);
@@ -558,14 +561,15 @@ namespace cling {
           const TagDecl *tagdecl = dyn_cast<TagDecl>(quickResult);
           const TypedefNameDecl *typedefDecl = dyn_cast<TypedefNameDecl>(quickResult);
           if (typedefDecl) {
-            QualType T = Context.getTypedefType(typedefDecl);
+            QualType T = Context.getTypedefType(ElaboratedTypeKeyword::None, /*Qualifier=*/std::nullopt, typedefDecl);
             const TagType *TagTy = T->getAs<TagType>();
             if (TagTy) tagdecl = TagTy->getDecl();
             // NOTE: Should we instantiate here? ... maybe ...
             if (tagdecl && resultType) *resultType = T.getTypePtr();
 
           } else if (tagdecl && resultType) {
-            *resultType = tagdecl->getTypeForDecl();
+            QualType T = Context.getCanonicalTagType(tagdecl);
+            *resultType = T.getTypePtr();
           }
           // fprintf(stderr,"Short cut taken for %s.\n",className.str().c_str());
           if (tagdecl) {
@@ -638,7 +642,7 @@ namespace cling {
       return 0;
     }
 
-    Decl* TheDecl = 0;
+    const Decl* TheDecl = nullptr;
 
     if (P.getCurToken().getKind() == tok::annot_cxxscope) {
       CXXScopeSpec SS;
@@ -646,77 +650,49 @@ namespace cling {
                                              P.getCurToken().getAnnotationRange(),
                                              SS);
       if (SS.isValid()) {
-        NestedNameSpecifier* NNS = SS.getScopeRep();
-        NestedNameSpecifier::SpecifierKind Kind = NNS->getKind();
+        NestedNameSpecifier NNS = SS.getScopeRep();
         // Only accept the parse if we consumed all of the name.
         if (P.NextToken().getKind() == clang::tok::annot_repl_input_end) {
           //
           //  Be careful, not all nested name specifiers refer to classes
           //  and namespaces, and those are the only things we want.
           //
-          switch (Kind) {
-            case NestedNameSpecifier::Identifier: {
-                // Dependent type.
-                // We do not accept these.
-              }
+          switch (NNS.getKind()) {
+            case NestedNameSpecifier::Kind::Null: {
               break;
-            case NestedNameSpecifier::Namespace: {
+            }
+            case NestedNameSpecifier::Kind::Namespace: {
                 // Namespace.
-                NamespaceDecl* NSD = NNS->getAsNamespace();
-                NSD = NSD->getCanonicalDecl();
-                TheDecl = NSD;
+                auto NSBase = NNS.getAsNamespaceAndPrefix().Namespace;
+                if (auto* NSD = dyn_cast<NamespaceDecl>(NSBase)) {
+                  TheDecl = NSD->getCanonicalDecl();
+                } else if (auto* NSAD = dyn_cast<NamespaceAliasDecl>(NSBase)) {
+                  TheDecl = NSAD->getNamespace()->getCanonicalDecl();
+                }
               }
               break;
-            case NestedNameSpecifier::NamespaceAlias: {
-                // Namespace alias.
-                // Note: In the future, should we return the alias instead?
-                NamespaceAliasDecl* NSAD = NNS->getAsNamespaceAlias();
-                NamespaceDecl* NSD = NSAD->getNamespace();
-                NSD = NSD->getCanonicalDecl();
-                TheDecl = NSD;
-              }
-              break;
-            case NestedNameSpecifier::TypeSpec:
-                // Type name.
-                // Intentional fall-though
-            case NestedNameSpecifier::TypeSpecWithTemplate: {
+            case NestedNameSpecifier::Kind::Type: {
                 // Type name qualified with "template".
                 // Note: Do we need to check for a dependent type here?
-                NestedNameSpecifier *prefix = NNS->getPrefix();
-                if (prefix) {
-                  QualType temp =
-                      Context.getElaboratedType(ElaboratedTypeKeyword::None,
-                                                prefix,
-                                                QualType(NNS->getAsType(), 0));
-                  *setResultType = temp.getTypePtr();
-                } else {
-                   *setResultType = NNS->getAsType();
-                }
+                *setResultType = NNS.getAsType();
                 const TagType* TagTy = (*setResultType)->getAs<TagType>();
                 if (TagTy) {
                   // It is a class, struct, or union.
                   TagDecl* TD = TagTy->getDecl();
                   if (TD) {
                     TheDecl = TD->getDefinition();
-                    // NOTE: if (TheDecl) ... check for theDecl->isInvalidDecl()
-                    if (TD && TD->isInvalidDecl()) {
-                      printf("Warning: FindScope got an invalid tag decl\n");
-                    }
-                    if (TheDecl && TheDecl->isInvalidDecl()) {
-                      printf("ERROR: FindScope about to return an invalid decl\n");
-                    }
                     if (!TheDecl && instantiateTemplate) {
 
                       // Make sure it is not just forward declared, and
                       // instantiate any templates.
-                      DeclContext *ctxt = TD;
+                      DeclContext *ctxt = const_cast<TagDecl*>(TD);
                       if (!S.RequireCompleteDeclContext(SS, ctxt)) {
                         // Success, type is complete, instantiations have
                         // been done.
                         TheDecl = TD->getDefinition();
                         if (TheDecl->isInvalidDecl()) {
                           // if the decl is invalid try to clean up
-                          UnloadDecl(&S, TheDecl);
+                          UnloadDecl(&S, const_cast<Decl*>(TheDecl));
                           *setResultType = nullptr;
                           return 0;
                         }
@@ -741,12 +717,12 @@ namespace cling {
                 }
               }
               break;
-            case clang::NestedNameSpecifier::Global: {
+            case clang::NestedNameSpecifier::Kind::Global: {
                 // Name was just "::" and nothing more.
                 TheDecl = Context.getTranslationUnitDecl();
               }
               break;
-          case NestedNameSpecifier::Super:
+          case NestedNameSpecifier::Kind::MicrosoftSuper:
             // Microsoft's __super::
             return 0;
           }
@@ -790,8 +766,8 @@ namespace cling {
           TypeSourceInfo *TSI = 0;
           clang::QualType QT =
             clang::Sema::GetTypeFromParser(T.get(), &TSI);
-          if (const TagType* TT = QT->getAs<TagType>()) {
-            TheDecl = TT->getDecl()->getDefinition();
+          if (const auto *TD = QT->getAsTagDecl()) {
+            TheDecl = TD->getDefinition();
             *setResultType = QT.getTypePtr();
           }
         }
@@ -848,27 +824,30 @@ namespace cling {
         if (!P.getCurToken().is(clang::tok::identifier)) {
           return 0;
         }
-        NestedNameSpecifier *nested = SS.getScopeRep();
+        NestedNameSpecifier nested = SS.getScopeRep();
         if (!nested) return 0;
-        switch (nested->getKind()) {
-        case NestedNameSpecifier::Global:
+        switch (nested.getKind()) {
+        case NestedNameSpecifier::Kind::Global:
           where = Context.getTranslationUnitDecl();
           break;
-        case NestedNameSpecifier::Namespace:
-          where = nested->getAsNamespace();
+        case NestedNameSpecifier::Kind::Namespace: {
+          // LLVM22: covers both Namespace and NamespaceAlias
+          auto NSBase = nested.getAsNamespaceAndPrefix().Namespace;
+          if (auto* NSD = dyn_cast<NamespaceDecl>(NSBase))
+            where = const_cast<clang::NamespaceDecl*>(NSD);
+          else
+            return 0; // NamespaceAlias not supported here
           break;
-        case NestedNameSpecifier::NamespaceAlias:
-        case NestedNameSpecifier::Identifier:
-           return 0;
-        case NestedNameSpecifier::TypeSpec:
-        case NestedNameSpecifier::TypeSpecWithTemplate:
+        }
+        case NestedNameSpecifier::Kind::Type:
           {
-            const Type *ntype = nested->getAsType();
+            const Type *ntype = nested.getAsType();
             where = ntype->getAsCXXRecordDecl();
             if (!where) return 0;
             break;
           }
-        case NestedNameSpecifier::Super:
+        case NestedNameSpecifier::Kind::Null:
+        case NestedNameSpecifier::Kind::MicrosoftSuper:
           // Microsoft's __super::
           return 0;
         };
@@ -962,16 +941,15 @@ namespace cling {
     //  Convert the passed decl into a nested name specifier,
     //  a scope spec, and a decl context.
     //
-    NestedNameSpecifier* classNNS = 0;
+    NestedNameSpecifier classNNS = std::nullopt;
     if (const NamespaceDecl* NSD = dyn_cast<NamespaceDecl>(scopeDecl)) {
-      classNNS = NestedNameSpecifier::Create(Context, 0,
-                                             const_cast<NamespaceDecl*>(NSD));
+      classNNS = NestedNameSpecifier(Context, const_cast<NamespaceDecl*>(NSD), std::nullopt);
       SS.MakeTrivial(Context, classNNS, scopeDecl->getSourceRange());
       return foundDC;
     }
     else if (const RecordDecl* RD = dyn_cast<RecordDecl>(scopeDecl)) {
-      const Type* T = Context.getRecordType(RD).getTypePtr();
-      classNNS = NestedNameSpecifier::Create(Context, 0, false, T);
+      const Type* T = Context.getCanonicalTagType(RD).getTypePtr();
+      classNNS = NestedNameSpecifier(T);
       // We pass a 'random' but valid source range.
       SS.MakeTrivial(Context, classNNS, scopeDecl->getSourceRange());
       if (S.RequireCompleteDeclContext(SS, foundDC)) {
@@ -1018,8 +996,8 @@ namespace cling {
         return foundDC;
       } else {
         //const Type* T = Context.getRecordType(RD).getTypePtr();
-        const Type* T = Context.getTypeDeclType(RD).getTypePtr();
-        NestedNameSpecifier* classNNS = NestedNameSpecifier::Create(Context, 0, false, T);
+        const Type* T = Context.getCanonicalTagType(RD).getTypePtr();
+        NestedNameSpecifier classNNS = NestedNameSpecifier(T);
         // We pass a 'random' but valid source range.
         CXXScopeSpec SS;
         SS.MakeTrivial(Context, classNNS, scopeDecl->getSourceRange());
@@ -1111,8 +1089,8 @@ namespace cling {
     Expr::Classification ObjExprClassification;
     if (CXXRecordDecl* CRD = dyn_cast<CXXRecordDecl>(foundDC)) {
       if (objectIsConst)
-        ClassType = Context.getTypeDeclType(CRD).getCanonicalType().withConst();
-      else ClassType = Context.getTypeDeclType(CRD).getCanonicalType();
+        ClassType = Context.getCanonicalTagType(CRD).withConst();
+      else ClassType = Context.getCanonicalTagType(CRD);
       OpaqueValueExpr ObjExpr(SourceLocation(),
                               ClassType, VK_LValue);
       ObjExprClassification = ObjExpr.Classify(Context);
@@ -1338,7 +1316,7 @@ namespace cling {
           // We have a class or struct or something.
           if (funcName.substr(1) == decl->getName()) {
             ParsedType PT;
-            QualType QT(decl->getTypeForDecl(), 0);
+            QualType QT = Context.getCanonicalTagType(decl);
             PT.set(QT);
             FuncId.setDestructorName(SourceLocation(), PT, SourceLocation());
             return true;
@@ -1354,7 +1332,7 @@ namespace cling {
           // We have a class or struct or something.
           if (funcName == decl->getName()) {
             ParsedType PT;
-            QualType QT(decl->getTypeForDecl(), 0);
+            QualType QT = Context.getCanonicalTagType(decl);
             PT.set(QT);
             FuncId.setConstructorName(PT, SourceLocation(), SourceLocation());
           } else {
@@ -1483,34 +1461,30 @@ namespace cling {
     DeclarationName FuncName = FuncNameInfo.getName();
     SourceLocation FuncNameLoc = FuncNameInfo.getLoc();
     LookupResult Result(S, FuncName, FuncNameLoc, Sema::LookupMemberName,
-                        Sema::NotForRedeclaration);
+                        RedeclarationKind::NotForRedeclaration);
     Result.suppressDiagnostics();
 
     bool LookupSuccess = true;
     if (FuncTemplateArgsBuffer.size()) {
       // It's a template. Calculate the NNS and do qualified template lookup.
-      NestedNameSpecifier* scopeNNS = nullptr;
+      NestedNameSpecifier scopeNNS = std::nullopt;
       SourceRange scopeSrcRange;
       if (isa<TranslationUnitDecl>(foundDC)) {
-        scopeNNS = NestedNameSpecifier::GlobalSpecifier(Context);
+        scopeNNS = NestedNameSpecifier::getGlobal();
       } else if (const auto *foundNS = dyn_cast<NamespaceDecl>(foundDC)) {
-        scopeNNS = NestedNameSpecifier::Create(Context, /*NNSPrefix*/ nullptr,
-                                               foundNS);
+        scopeNNS = NestedNameSpecifier(Context, foundNS, /*NNSPrefix*/ std::nullopt);
         scopeSrcRange = foundNS->getSourceRange();
       } else if (const auto *foundRD = dyn_cast<RecordDecl>(foundDC)) {
         // a type
-        const Type* foundTy = Context.getTypeDeclType(foundRD).getTypePtr();
-        scopeNNS = NestedNameSpecifier::Create(Context, /*NNSPrefix*/ nullptr,
-                                               /*Template*/ false, foundTy);
+        const Type* foundTy = Context.getCanonicalTagType(foundRD).getTypePtr();
+        scopeNNS = NestedNameSpecifier(foundTy);
         scopeSrcRange = foundRD->getSourceRange();
       }
       CXXScopeSpec SS;
       if (scopeNNS)
         SS.MakeTrivial(Context, scopeNNS, scopeSrcRange);
-      bool MemberOfUnknownSpecialization;
       S.LookupTemplateName(Result, P.getCurScope(), SS, QualType(),
-                           /*EnteringContext*/false,
-                           MemberOfUnknownSpecialization);
+                           /*EnteringContext*/false);
       // "Translation" of the TemplateDecl to the specialization is done
       // in findAnyFunctionSelector() given the ExplicitTemplateArgs.
       if (Result.empty())
@@ -1541,8 +1515,8 @@ namespace cling {
     //
     //  Check for lookup failure.
     //
-    if (Result.getResultKind() != LookupResult::Found &&
-        Result.getResultKind() != LookupResult::FoundOverloaded) {
+    if (Result.getResultKind() != LookupResultKind::Found &&
+        Result.getResultKind() != LookupResultKind::FoundOverloaded) {
        // Lookup failed.
        return 0;
     }
@@ -1698,7 +1672,9 @@ namespace cling {
         clang::QualType QT = clang::Sema::GetTypeFromParser(Res.get(), &TSI);
         QT = QT.getCanonicalType();
         {
-          ExprValueKind VK = VK_PRValue;
+          // XValue is an object that can be "moved" whereas PRValue is temporary value
+          // This enables overloads that require the object to be moved
+          ExprValueKind VK = VK_XValue;
           if (QT->getAs<LValueReferenceType>()) {
             VK = VK_LValue;
           }
@@ -1817,12 +1793,12 @@ namespace cling {
         SourceLocation loc;
         sema::TemplateDeductionInfo Info(loc);
         FunctionDecl *fdecl = 0;
-        Sema::TemplateDeductionResult TemplDedResult
+        clang::TemplateDeductionResult TemplDedResult
           = S.DeduceTemplateArguments(MethodTmpl,
                     const_cast<TemplateArgumentListInfo*>(ExplicitTemplateArgs),
                                       fdecl,
                                       Info);
-        if (TemplDedResult != Sema::TDK_Success) {
+        if (TemplDedResult != clang::TemplateDeductionResult::Success) {
           // Deduction failure.
           return 0;
         } else {
@@ -1960,6 +1936,7 @@ namespace cling {
 
       PrintingPolicy Policy(Context.getPrintingPolicy());
       Policy.SuppressTagKeyword = true;
+      Policy.SuppressTagKeywordInAnonNames = true; // Skip printing tags for anonymous entities
       Policy.SuppressUnwrittenScope = true;
       Policy.SuppressInitializers = true;
       Policy.AnonymousTagLocations = false;

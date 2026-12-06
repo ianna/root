@@ -15,13 +15,14 @@
 /// \author Stascek Jadach
 
 
-#include "Riostream.h"
 #include "TFile.h"
 #include "TFoam.h"
 #include "TH1.h"
 #include "TMath.h"
 #include "TFoamIntegrand.h"
 #include "TRandom3.h"
+
+#include <iostream>
 
 class TFDISTR: public TFoamIntegrand {
 public:
@@ -53,7 +54,6 @@ public:
 }
   ClassDef(TFDISTR,1) //Class of testing functions for FOAM
 };
-ClassImp(TFDISTR)
 
 Int_t foam_demo()
 {

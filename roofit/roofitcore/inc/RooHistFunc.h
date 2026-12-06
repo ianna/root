@@ -19,8 +19,6 @@
 #include "RooAbsReal.h"
 #include "RooRealProxy.h"
 #include "RooSetProxy.h"
-#include "RooAICRegistry.h"
-#include "RooTrace.h"
 #include "RooDataHist.h"
 
 #include <list>
@@ -38,7 +36,7 @@ public:
   RooHistFunc(const char *name, const char *title, const RooArgList& pdfObs, const RooArgList& histObs,
              std::unique_ptr<RooDataHist> dhist, int intOrder=0);
   RooHistFunc(const RooHistFunc& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override { return new RooHistFunc(*this,newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooHistFunc(*this,newname); }
   ~RooHistFunc() override ;
 
   /// Return RooDataHist that is represented.
@@ -50,10 +48,6 @@ public:
   const RooDataHist& dataHist() const {
     return *_dataHist ;
   }
-
-  /// Replaces underlying RooDataHist with a clone, which is now owned, and returns the clone.
-  /// If the underlying RooDataHist is already owned, then that is returned instead of being cloned.
-  RooDataHist* cloneAndOwnDataHist(const char* newname="");
 
   /// Get total bin volume spanned by this hist function.
   /// In 1-d, this is e.g. the range spanned on the x-axis.
@@ -116,11 +110,9 @@ protected:
   RooSetProxy _depList;                        ///< List of observables mapped onto histogram observables
   RooDataHist* _dataHist = nullptr;            ///< Unowned pointer to underlying histogram
   std::unique_ptr<RooDataHist> _ownedDataHist; ///<! Owned pointer to underlying histogram
-  mutable RooAICRegistry _codeReg;             ///<! Auxiliary class keeping tracking of analytical integration code
   Int_t _intOrder = 0;                         ///< Interpolation order
   bool _cdfBoundaries = false;                 ///< Use boundary conditions for CDFs.
   mutable double _totVolume = 0.0;             ///<! Total volume of space (product of ranges of observables)
-  bool _unitNorm = false;                      ///<! Assume contents is unit normalized (for use as pdf cache)
 
 private:
   inline void initializeOwnedDataHist(std::unique_ptr<RooDataHist> &&dataHist)

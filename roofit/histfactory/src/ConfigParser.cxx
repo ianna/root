@@ -20,6 +20,8 @@
 #include "RooStats/HistFactory/HistFactoryException.h"
 #include "RooStats/HistFactory/Measurement.h"
 
+#include "RooFitImplHelpers.h"
+
 #include "HFMsgService.h"
 
 #include <TXMLAttr.h>
@@ -79,8 +81,6 @@ namespace {
 
       // Next, go through each one and split based
       // on the '=' to separate the name from the val
-      // and fill the map
-      std::map<std::string, double> param_map;
 
       for( unsigned int i=0; i < string_list.size(); ++i) {
 
@@ -96,7 +96,7 @@ namespace {
    else {
 
      std::string param_name = param.substr(0,eql_location);
-     double param_val = atof( param.substr(eql_location+1, param.size()).c_str() );
+     double param_val = toDouble(param.substr(eql_location + 1, param.size()));
 
      std::cout << "ASIMOV - Param Name: " << param_name
           << " Param Val: " << param_val << std::endl;
@@ -153,9 +153,8 @@ std::vector< RooStats::HistFactory::Measurement > ConfigParser::GetMeasurementsF
     TXMLAttr* curAttr = nullptr;
     while( ( curAttr = dynamic_cast< TXMLAttr* >( attribIt() ) ) != nullptr ) {
 
-      // Get the Name, Val of this node
+      // Get the Name of this node
       TString attrName    = curAttr->GetName();
-      std::string attrVal = curAttr->GetValue();
 
       if( attrName == TString( "" ) ) {
    cxcoutEHF << " Error: Attribute for 'Combination' with no name found" << std::endl;
@@ -370,9 +369,9 @@ HistFactory::Measurement ConfigParser::CreateMeasurementFromDriverNode(TXMLNode 
       } else if (curAttrName == "Name") {
          measurement.SetName(curAttrValue.c_str());
       } else if (curAttrName == "Lumi") {
-         measurement.SetLumi(std::stof(curAttrValue));
+         measurement.SetLumi(toDouble(curAttrValue));
       } else if (curAttrName == "LumiRelErr") {
-         measurement.SetLumiRelErr(std::stof(curAttrValue));
+         measurement.SetLumiRelErr(toDouble(curAttrValue));
       } else if (curAttrName == "BinLow") {
          measurement.SetBinLow(std::stoi(curAttrValue));
       } else if (curAttrName == "BinHigh") {
@@ -423,7 +422,7 @@ HistFactory::Measurement ConfigParser::CreateMeasurementFromDriverNode(TXMLNode 
                   AddSubStrings(measurement.GetConstantParams(), childText);
                }
             } else if (curParamName == "Val") {
-               double val = atof(curParam->GetValue());
+               double val = toDouble(curParam->GetValue());
                if (childText.empty()) {
                   cxcoutEHF << "Error: node: " << childName << " has no text.\n";
                   throw hf_exc();
@@ -495,7 +494,7 @@ HistFactory::Measurement ConfigParser::CreateMeasurementFromDriverNode(TXMLNode 
             } else if (curAttrName == "Type") {
                type = curAttrValue;
             } else if (curAttrName == "RelativeUncertainty") {
-               rel = std::stof(curAttrValue);
+               rel = toDouble(curAttrValue);
             } else {
                cxcoutEHF << "Found tag attribute with unknown name in ConstraintTerm: " << curAttrName << "\n";
                throw hf_exc();
@@ -802,7 +801,7 @@ HistFactory::StatErrorConfig ConfigParser::CreateStatErrorConfigElement( TXMLNod
     std::string attrVal = curAttr->GetValue();
 
     if( attrName == TString( "RelErrorThreshold" ) ) {
-      config.SetRelErrorThreshold( atof(attrVal.c_str()) );
+       config.SetRelErrorThreshold(toDouble(attrVal));
     }
 
     if( attrName == TString( "ConstraintType" ) ) {
@@ -1010,13 +1009,13 @@ HistFactory::NormFactor ConfigParser::MakeNormFactor( TXMLNode* node ) {
       norm.SetName( attrVal );
     }
     else if( curAttr->GetName() == TString( "Val" ) ) {
-      norm.SetVal( atof(attrVal.c_str()) );
+       norm.SetVal(toDouble(attrVal));
     }
     else if( curAttr->GetName() == TString( "Low" ) ) {
-      norm.SetLow( atof(attrVal.c_str()) );
+       norm.SetLow(toDouble(attrVal));
     }
     else if( curAttr->GetName() == TString( "High" ) ) {
-      norm.SetHigh( atof(attrVal.c_str()) );
+       norm.SetHigh(toDouble(attrVal));
     }
 
     else {
@@ -1194,10 +1193,10 @@ HistFactory::OverallSys ConfigParser::MakeOverallSys( TXMLNode* node ) {
       overallSys.SetName( attrVal );
     }
     else if( attrName == TString( "High" ) ) {
-      overallSys.SetHigh( atof(attrVal.c_str()) );
+       overallSys.SetHigh(toDouble(attrVal));
     }
     else if( attrName == TString( "Low" ) ) {
-      overallSys.SetLow( atof(attrVal.c_str()) );
+       overallSys.SetLow(toDouble(attrVal));
     }
 
     else {
@@ -1250,29 +1249,32 @@ HistFactory::ShapeFactor ConfigParser::MakeShapeFactor( TXMLNode* node ) {
 
     else if( attrName == TString( "Name" ) ) {
       shapeFactor.SetName( attrVal );
-    }
-    else if( attrName == TString( "Const" ) ) {
-      shapeFactor.SetConstant( CheckTrueFalse(attrVal, "ShapeFactor" ) );
-    }
-
-    else if( attrName == TString( "HistoName" ) ) {
-      shapeFactor.SetHistoName( attrVal );
-    }
-
-    else if( attrName == TString( "InputFile" ) ) {
-      ShapeInputFile = attrVal;
+    } else if (attrName == TString("Val")) {
+       shapeFactor.SetVal(toDouble(attrVal));
+    } else if (attrName == TString("Low")) {
+       shapeFactor.SetLow(toDouble(attrVal));
+    } else if (attrName == TString("High")) {
+       shapeFactor.SetHigh(toDouble(attrVal));
+    } else if (attrName == TString("Const")) {
+       shapeFactor.SetConstant(CheckTrueFalse(attrVal, "ShapeFactor"));
     }
 
-    else if( attrName == TString( "HistoPath" ) ) {
-      ShapeInputPath = attrVal;
+    else if (attrName == TString("HistoName")) {
+       shapeFactor.SetHistoName(attrVal);
+    }
+
+    else if (attrName == TString("InputFile")) {
+       ShapeInputFile = attrVal;
+    }
+
+    else if (attrName == TString("HistoPath")) {
+       ShapeInputPath = attrVal;
     }
 
     else {
-      cxcoutEHF << "Error: Encountered Element in ShapeFactor with unknown name: "
-      << attrName << std::endl;
-      throw hf_exc();
+       cxcoutEHF << "Error: Encountered Element in ShapeFactor with unknown name: " << attrName << std::endl;
+       throw hf_exc();
     }
-
   }
 
   if( shapeFactor.GetName().empty() ) {
@@ -1554,13 +1556,13 @@ bool ConfigParser::CheckTrueFalse( std::string attrVal, std::string NodeTitle ) 
     cxcoutEHF << "Error: In " << NodeTitle
          << " Expected either 'True' or 'False' but found empty" << std::endl;
     throw hf_exc();
-  }
-  else if ( attrVal == "True"  || attrVal == "true"  )   return true;
-  else if ( attrVal == "False" || attrVal == "false" )   return false;
-  else {
-    cxcoutEHF << "Error: In " << NodeTitle
-         << " Expected either 'True' or 'False' but found: " << attrVal <<  std::endl;
-    throw hf_exc();
+  } else if (attrVal == "True" || attrVal == "true") {
+     return true;
+  } else if (attrVal == "False" || attrVal == "false") {
+     return false;
+  } else {
+     cxcoutEHF << "Error: In " << NodeTitle << " Expected either 'True' or 'False' but found: " << attrVal << std::endl;
+     throw hf_exc();
   }
 
   return false;

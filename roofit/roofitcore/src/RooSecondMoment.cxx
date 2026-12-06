@@ -20,17 +20,11 @@
 \ingroup Roofitcore
 **/
 
-#include "Riostream.h"
-#include <cmath>
-
 #include "RooSecondMoment.h"
 #include "RooAbsReal.h"
 #include "RooAbsPdf.h"
-#include "RooErrorHandler.h"
 #include "RooArgSet.h"
-#include "RooMsgService.h"
 #include "RooRealVar.h"
-#include "RooFunctor.h"
 #include "RooGlobalFunc.h"
 #include "RooConstVar.h"
 #include "RooRealIntegral.h"
@@ -38,10 +32,12 @@
 #include "RooFormulaVar.h"
 #include "RooLinearVar.h"
 #include "RooProduct.h"
+
 #include <string>
+#include <cmath>
+#include <ostream>
+
 using std::string;
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -57,17 +53,18 @@ RooSecondMoment::RooSecondMoment(const char* name, const char* title, RooAbsReal
   std::unique_ptr<RooAbsReal> XF;
   if (centr) {
 
-    string m1name=Form("%s_moment1",GetName()) ;
-    _mean.putOwnedArg(std::unique_ptr<RooAbsMoment>{func.mean(x)}) ;
+     _mean.putOwnedArg(std::unique_ptr<RooAbsMoment>{func.mean(x)});
 
-    string pname=Form("%s_product",name) ;
-    _xfOffset = _mean->getVal() ;
-    XF = std::make_unique<RooFormulaVar>(pname.c_str(),Form("pow((@0-%f),2)*@1",_xfOffset),RooArgList(x,func)) ;
+     std::string pname = std::string{name} + "_product";
+     _xfOffset = _mean->getVal();
+     std::stringstream formula;
+     formula << "std::pow((@0-" << _xfOffset << "),2) * @1";
+     XF = std::make_unique<RooFormulaVar>(pname.c_str(), formula.str().c_str(), RooArgList(x, func));
 
   } else {
 
-    string pname=Form("%s_product",name) ;
-    XF = std::make_unique<RooProduct>(pname.c_str(),pname.c_str(),RooArgList(x,x,func)) ;
+     std::string pname = std::string{name} + "_product";
+     XF = std::make_unique<RooProduct>(pname.c_str(), pname.c_str(), RooArgList(x, x, func));
   }
 
   XF->setExpensiveObjectCache(func.expensiveObjectCache()) ;
@@ -106,19 +103,18 @@ RooSecondMoment::RooSecondMoment(const char* name, const char* title, RooAbsReal
   std::unique_ptr<RooAbsReal> XF;
   if (centr) {
 
-    string m1name=Form("%s_moment1",GetName()) ;
-    _mean.putOwnedArg(std::unique_ptr<RooAbsMoment>{func.mean(x,nset)}) ;
+     _mean.putOwnedArg(std::unique_ptr<RooAbsMoment>{func.mean(x, nset)});
 
-    string pname=Form("%s_product",name) ;
-    _xfOffset = _mean->getVal() ;
-    XF = std::make_unique<RooFormulaVar>(pname.c_str(),Form("pow((@0-%f),2)*@1",_xfOffset),RooArgList(x,func)) ;
-
+     std::string pname = std::string{name} + "_product";
+     _xfOffset = _mean->getVal();
+     std::stringstream formula;
+     formula << "std::pow((@0-" << _xfOffset << "),2) * @1";
+     XF = std::make_unique<RooFormulaVar>(pname.c_str(), formula.str().c_str(), RooArgList(x, func));
 
   } else {
 
-    string pname=Form("%s_product",name) ;
-    XF = std::make_unique<RooProduct>(pname.c_str(),pname.c_str(),RooArgList(x,x,func)) ;
-
+     std::string pname = std::string{name} + "_product";
+     XF = std::make_unique<RooProduct>(pname.c_str(), pname.c_str(), RooArgList(x, x, func));
   }
 
   XF->setExpensiveObjectCache(func.expensiveObjectCache()) ;

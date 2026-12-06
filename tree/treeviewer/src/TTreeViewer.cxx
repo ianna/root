@@ -198,8 +198,6 @@ more complex cuts such as (~e1) && (~e2), or (~e1) || !(~e2). Parentheses are im
 
 #include "RConfigure.h"
 
-#include <iostream>
-#include <fstream>
 #include "TTreeViewer.h"
 #include "HelpText.h"
 #include "HelpTextTV.h"
@@ -246,9 +244,11 @@ more complex cuts such as (~e1) && (~e2), or (~e1) || !(~e2). Parentheses are im
 #include "TGProgressBar.h"
 #include "TSpider.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 
+#include <cstdio>
 #include <filesystem>
+#include <iostream>
+#include <fstream>
 
 #ifdef WIN32
 #include "TWin32SplashThread.h"
@@ -333,7 +333,6 @@ enum EButtonIdentifiers {
    kBGLast
 };
 
-ClassImp(TTreeViewer);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// TTreeViewer default constructor
@@ -478,7 +477,7 @@ void TTreeViewer::SetNexpressions(Int_t expr)
    Int_t diff = expr - fNexpressions;
    if (diff <= 0) return;
    if (!fLVContainer) return;
-   for (Int_t i=0; i<TMath::Abs(diff); i++) NewExpression();
+   for (Int_t i=0; i<std::abs(diff); i++) NewExpression();
 }
 ////////////////////////////////////////////////////////////////////////////////
 /// Set the name of the file where to redirect `<Scan>` output.

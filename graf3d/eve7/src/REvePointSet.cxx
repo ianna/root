@@ -11,7 +11,6 @@
 
 #include <ROOT/REvePointSet.hxx>
 
-#include <ROOT/REveManager.hxx>
 #include <ROOT/REveProjectionManager.hxx>
 #include <ROOT/REveTrans.hxx>
 #include <ROOT/REveRenderData.hxx>
@@ -19,7 +18,7 @@
 #include "TArrayI.h"
 #include "TClass.h"
 
-#include <nlohmann/json.hpp>
+#include <ROOT/REveJson.hxx>
 
 using namespace ROOT::Experimental;
 
@@ -38,17 +37,18 @@ Setting of per-point TRef's is not supported.
 
 REvePointSet is a REveProjectable: it can be projected by using the
 REveProjectionManager class.
+
+The render data has one entry, `pts`: f32 x 4 in an rgba32f texture, one
+texel (x, y, z, 0) per point, in point order, so the client's instance index
+is the point index. REvePointSetProjected writes its projected points the
+same way.
 */
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor.
 
-REvePointSet::REvePointSet(const std::string& name, const std::string& title, Int_t n_points) :
-   REveElement(name, title),
-   REveProjectable(),
-   TAttMarker(),
-   TAttBBox(),
-   REveSecondarySelectable()
+REvePointSet::REvePointSet(const std::string &name, const std::string &title, Int_t n_points)
+   : REveElement(name, title), REveProjectable(), TAttMarker(), REveSecondarySelectable()
 {
    fMarkerStyle = 20;
 
@@ -63,12 +63,8 @@ REvePointSet::REvePointSet(const std::string& name, const std::string& title, In
 ////////////////////////////////////////////////////////////////////////////////
 /// Copy constructor.
 
-REvePointSet::REvePointSet(const REvePointSet& e) :
-   REveElement(e),
-   REveProjectable(e),
-   TAttMarker(e),
-   TAttBBox(e),
-   REveSecondarySelectable()
+REvePointSet::REvePointSet(const REvePointSet &e)
+   : REveElement(e), REveProjectable(e), TAttMarker(e), REveSecondarySelectable()
 {
    fAlwaysSecSelect = e.GetAlwaysSecSelect();
    ClonePoints(e);
@@ -210,19 +206,14 @@ TClass* REvePointSet::ProjectedClass(const REveProjection*) const
    return TClass::GetClass<REvePointSetProjected>();
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Fill core part of JSON representation. The number of points and the
+/// texture size are the `pts` entry's count and tex, see BuildRenderData().
 
-Int_t REvePointSet::WriteCoreJson(nlohmann::json& j, Int_t rnr_offset)
+Int_t REvePointSet::WriteCoreJson(REveJson &j, Int_t rnr_offset)
 {
-   if (gEve->IsRCore())
-      REveRenderData::CalcTextureSize(fSize, 1, fTexX, fTexY);
-
    Int_t ret = REveElement::WriteCoreJson(j, rnr_offset);
 
-   if (gEve->IsRCore()) {
-      j["fSize"] = fSize;
-      j["fTexX"] = fTexX;
-      j["fTexY"] = fTexY;
-   }
    j["fMarkerSize"]  = GetMarkerSize();
    j["fMarkerColor"] = GetMarkerColor();
    j["fMarkerStyle"] = GetMarkerStyle();
@@ -232,24 +223,22 @@ Int_t REvePointSet::WriteCoreJson(nlohmann::json& j, Int_t rnr_offset)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-/// Crates 3D point array for rendering.
+/// Write the render data entry `pts`, see the class description. An empty set
+/// has no render data.
 
 void REvePointSet::BuildRenderData()
 {
-   if (fSize > 0)
-   {
-      if (gEve->IsRCore()) {
-         fRenderData = std::make_unique<REveRenderData>("makeHit", 4*fTexX*fTexY);
-         for (int i = 0; i < fSize; ++i) {
-            fRenderData->PushV(&fPoints[i].fX, 3);
-            fRenderData->PushV(0);
-         }
-         fRenderData->ResizeV(4*fTexX*fTexY);
-      } else {
-         fRenderData = std::make_unique<REveRenderData>("makeHit", 3*fSize);
-         fRenderData->PushV(&fPoints[0].fX, 3*fSize);
-      }
-   }
+   if (fSize <= 0)
+      return;
+
+   using RD = REveRenderData;
+   fRenderData = std::make_unique<RD>("makeHit");
+
+   auto &pts = fRenderData->NewEntry("pts", RD::EType::kF32, 4).Reserve(fSize);
+   for (int i = 0; i < fSize; ++i)
+      pts.Push(fPoints[i].fX, fPoints[i].fY, fPoints[i].fZ, 0.f);
+   // The client's sprite shader reads one texel per instance.
+   pts.AsTexture(RD::ETexFormat::kRGBA32F, 1);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -257,15 +246,9 @@ void REvePointSet::BuildRenderData()
 
 void REvePointSet::ComputeBBox()
 {
-   if (fSize > 0) {
-      BBoxInit();
-      for (auto &p : fPoints)
-      {
-         BBoxCheckPoint(p.fX, p.fY, p.fZ);
-      }
-   } else {
-      BBoxZero();
-   }
+   BBoxInit();
+   for (Int_t i = 0; i < fSize; ++i)
+      BBoxCheckPoint(fPoints[i]);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -548,11 +531,14 @@ void REvePointSetProjected::SetProjection(REveProjectionManager* proj,
 
 void REvePointSetProjected::SetDepthLocal(Float_t d)
 {
-   SetDepthCommon(d, this, fBBox);
+   SetDepthCommon(d, this);
 
    // XXXX rewrite
 
-   Int_t    n = fSize;
+   Int_t n = fSize;
+   if (n == 0)
+     return;
+
    Float_t *p = & fPoints[0].fZ;
    for (Int_t i = 0; i < n; ++i, p+=3)
       *p = fDepth;
@@ -566,7 +552,8 @@ void REvePointSetProjected::UpdateProjection()
 {
    REveProjection &proj = * fManager->GetProjection();
    REvePointSet   &ps   = * dynamic_cast<REvePointSet*>(fProjectable);
-   REveTrans      *tr   =   ps.PtrMainTrans(kFALSE);
+   REveTrans mt;
+   const REveTrans *tr = fManager->GetModelTrans(&ps, mt);
 
    fAlwaysSecSelect = ps.GetAlwaysSecSelect();
 

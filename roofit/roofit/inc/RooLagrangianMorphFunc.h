@@ -117,8 +117,6 @@ public:
                                  const char *rangeName = nullptr) const override;
    double analyticalIntegralWN(Int_t code, const RooArgSet *normSet, const char *rangeName = nullptr) const override;
    void printMetaArgs(std::ostream &os) const override;
-   RooAbsArg::CacheMode canNodeBeCached() const override;
-   void setCacheAndTrackHints(RooArgSet &) override;
 
    void insert(RooWorkspace *ws);
 
@@ -185,9 +183,6 @@ private:
    RooRealVar *setupObservable(const char *obsname, TClass *mode, TObject *inputExample);
 
 public:
-   /// length of floating point digits precision supported by implementation.
-   static constexpr double implementedPrecision = RooFit::SuperFloatPrecision::digits10;
-
    void writeMatrixToFile(const TMatrixD &matrix, const char *fname);
    void writeMatrixToStream(const TMatrixD &matrix, std::ostream &stream);
    TMatrixD readMatrixFromFile(const char *fname);
@@ -205,7 +200,7 @@ public:
                        const FlagMap &flagValues, const RooArgList &flags,
                        const std::vector<std::vector<std::string>> &nonInterfering);
    RooArgSet createWeights(const ParamMap &inputs, const std::vector<RooArgList *> &vertices, RooArgList &couplings,
-                           const FlagMap &inputFlags, const RooArgList &flags,
+                           const FlagMap &flagValues, const RooArgList &flags,
                            const std::vector<std::vector<std::string>> &nonInterfering);
    RooArgSet createWeights(const ParamMap &inputs, const std::vector<RooArgList *> &vertices, RooArgList &couplings);
 
@@ -242,7 +237,7 @@ public:
    static std::unique_ptr<RooRatio> makeRatio(const char *name, const char *title, RooArgList &nr, RooArgList &dr);
 
 private:
-   mutable RooObjCacheManager _cacheMgr; //! The cache manager
+   mutable RooObjCacheManager _cacheMgr; ///<! The cache manager
    double _scale = 1.0;
    std::map<std::string, int> _sampleMap;
    RooListProxy _physics;

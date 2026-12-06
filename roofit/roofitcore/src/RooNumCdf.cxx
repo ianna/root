@@ -24,24 +24,19 @@ upper bound is guaranteed to converge to exactly one, at all interpolation
 orders.
 **/
 
-#include "Riostream.h"
-
 #include "RooAbsPdf.h"
 #include "RooNumCdf.h"
 #include "RooAbsReal.h"
-#include "RooMsgService.h"
-#include "RooDataHist.h"
 #include "RooHistPdf.h"
 #include "RooRealVar.h"
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Construct a cumulative distribution function from given input p.d.f over observable x.
 /// using a numeric sampling algorithm. Use binning named 'bname' to control sampling
 /// granularity
 
-RooNumCdf::RooNumCdf(const char *name, const char *title, RooAbsPdf& _pdf, RooRealVar& _x, const char* bname) :
-   RooNumRunningInt(name,title,_pdf,_x,bname)
+ RooNumCdf::RooNumCdf(const char *name, const char *title, RooAbsPdf &_pdf, RooRealVar &_x, const char *binningName)
+    : RooNumRunningInt(name, title, _pdf, _x, binningName)
  {
  }
 

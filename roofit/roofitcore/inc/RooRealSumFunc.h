@@ -18,7 +18,6 @@
 
 #include "RooAbsPdf.h"
 #include "RooListProxy.h"
-#include "RooAICRegistry.h"
 #include "RooObjCacheManager.h"
 
 #include <list>
@@ -37,7 +36,7 @@ public:
    bool checkObservables(const RooArgSet *nset) const override;
 
    bool forceAnalyticalInt(const RooAbsArg &arg) const override { return arg.isFundamental(); }
-   Int_t getAnalyticalIntegralWN(RooArgSet &allVars, RooArgSet &numVars, const RooArgSet *normSet,
+   Int_t getAnalyticalIntegralWN(RooArgSet &allVars, RooArgSet &analVars, const RooArgSet *normSet,
                                  const char *rangeName = nullptr) const override;
    double analyticalIntegralWN(Int_t code, const RooArgSet *normSet, const char *rangeName = nullptr) const override;
 
@@ -55,15 +54,13 @@ public:
    static void setFloorGlobal(bool flag) { _doFloorGlobal = flag; }
    static bool getFloorGlobal() { return _doFloorGlobal; }
 
-   CacheMode canNodeBeCached() const override { return RooAbsArg::NotAdvised; };
-   void setCacheAndTrackHints(RooArgSet &) override;
 
    std::unique_ptr<RooAbsArg> compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext & ctx) const override;
 
 protected:
-   mutable RooObjCacheManager _normIntMgr; //! The integration cache manager
+   mutable RooObjCacheManager _normIntMgr; ///<! The integration cache manager
 
-   bool _haveLastCoef;
+   bool _haveLastCoef = false;
 
    RooListProxy _funcList; ///<  List of component FUNCs
    RooListProxy _coefList; ///<  List of coefficients

@@ -36,7 +36,6 @@ or integrals to sub ranges. The range without any name is used as default range.
 #include "RooMsgService.h"
 #include "RooParamBinning.h"
 #include "RooVectorDataStore.h"
-#include "RooTrace.h"
 #include "RooRealVarSharedProperties.h"
 #include "RooUniformBinning.h"
 #include "RooSentinel.h"
@@ -44,7 +43,8 @@ or integrals to sub ranges. The range without any name is used as default range.
 #include "TTree.h"
 #include "TBuffer.h"
 #include "TBranch.h"
-#include "snprintf.h"
+
+#include <iomanip>
 
 using std::endl, std::ostream, std::istream;
 
@@ -94,7 +94,6 @@ RooRealVarSharedProperties& RooRealVar::_nullProp()
 RooRealVar::RooRealVar()  :  _error(0), _asymErrLo(0), _asymErrHi(0), _binning(new RooUniformBinning())
 {
   _fast = true ;
-  TRACE_CREATE;
 }
 
 
@@ -103,13 +102,13 @@ RooRealVar::RooRealVar()  :  _error(0), _asymErrLo(0), _asymErrHi(0), _binning(n
 RooRealVar::RooRealVar(const char *name, const char *title,
              double value, const char *unit) :
   RooAbsRealLValue(name, title, unit), _error(-1), _asymErrLo(1), _asymErrHi(-1),
-  _binning(new RooUniformBinning(-1,1,100))
+  _binning(new RooUniformBinning(-1,1))
 {
   _value = value ;
   _fast = true ;
-  removeRange();
+  removeMin();
+  removeMax();
   setConstant(true) ;
-  TRACE_CREATE;
 }
 
 
@@ -120,7 +119,7 @@ RooRealVar::RooRealVar(const char *name, const char *title,
              double minValue, double maxValue,
              const char *unit) :
   RooAbsRealLValue(name, title, unit), _error(-1), _asymErrLo(1), _asymErrHi(-1),
-  _binning(new RooUniformBinning(minValue,maxValue,100))
+  _binning(new RooUniformBinning(minValue,maxValue))
 {
   _fast = true ;
 
@@ -144,7 +143,6 @@ RooRealVar::RooRealVar(const char *name, const char *title,
 
   //   setPlotRange(minValue,maxValue) ;
   setRange(minValue,maxValue) ;
-  TRACE_CREATE;
 }
 
 
@@ -155,7 +153,7 @@ RooRealVar::RooRealVar(const char *name, const char *title,
              double value, double minValue, double maxValue,
              const char *unit) :
   RooAbsRealLValue(name, title, unit), _error(-1), _asymErrLo(1), _asymErrHi(-1),
-  _binning(new RooUniformBinning(minValue,maxValue,100))
+  _binning(new RooUniformBinning(minValue,maxValue))
 {
     _fast = true ;
     setRange(minValue,maxValue) ;
@@ -164,7 +162,6 @@ RooRealVar::RooRealVar(const char *name, const char *title,
     inRange(value,nullptr,&clipValue) ;
     _value = clipValue ;
 
-    TRACE_CREATE;
 }
 
 
@@ -190,8 +187,6 @@ RooRealVar::RooRealVar(const RooRealVar& other, const char* name) :
     _altNonSharedBinning[item.first] = std::move(abc);
   }
 
-  TRACE_CREATE;
-
 }
 
 
@@ -205,7 +200,6 @@ RooRealVar::~RooRealVar()
   // _sharedPropList get erased.
   deleteSharedProperties();
 
-  TRACE_DESTROY;
 }
 
 
@@ -219,13 +213,78 @@ double RooRealVar::getValV(const RooArgSet*) const
 
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Enable or disable the silent clipping behavior of `RooRealVar::setVal()`
+/// that was the default in ROOT versions before 6.38. It is not recommended to
+/// enable this, as silently mutating data can be dangerous.
+void RooRealVar::enableSilentClipping(bool flag)
+{
+   isSilentClippingEnabled() = flag;
+   if (flag) {
+      oocoutI(static_cast<TObject *>(nullptr), InputArguments)
+         << "Silent clipping of values to range in `RooRealVar::setVal()` enabled." << std::endl;
+   }
+}
+
+bool &RooRealVar::isSilentClippingEnabled()
+{
+   static bool isEnabled = false;
+   return isEnabled;
+}
+
+namespace {
+
+inline void throwOutOfRangeError(RooRealVar const &var, double value, const char *rangeName)
+{
+   std::stringstream ss;
+   ss << "Value " << value;
+   if (rangeName) {
+      ss << " is outside the range \"" << rangeName << "\" ";
+   } else {
+      ss << " is outside the default range ";
+   }
+   ss << "[" << var.getMin() << ", " << var.getMax() << "] of the variable \"";
+   ss << var.GetName() << "\"!";
+   ss << "\nTo restore the dangerous old behavior of silently clipping the value to the range,"
+      << " call `RooRealVar::enableSilentClipping()`.";
+   throw std::invalid_argument(ss.str());
+}
+
+void printOutOfRangeWarning(RooRealVar const &var, double value, const char *rangeName)
+{
+   std::stringstream ss;
+   ss << "Value " << value;
+   if (rangeName) {
+      ss << " is slightly outside the range \"" << rangeName << "\" ";
+   } else {
+      ss << " is slightly outside the default range ";
+   }
+   ss << "[" << var.getMin() << ", " << var.getMax() << "] of the variable \"";
+   ss << var.GetName() << "\"!";
+   ss << "\nThe value will be clipped. To restore the dangerous old behavior of silently clipping the value to the "
+         "range,"
+      << " call `RooRealVar::enableSilentClipping()`.";
+   oocoutW(&var, InputArguments) << ss.str() << std::endl;
+}
+
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
 /// Set value of variable to 'value'. If 'value' is outside
 /// range of object, clip value into range
 
 void RooRealVar::setVal(double value)
 {
   double clipValue ;
-  inRange(value,nullptr,&clipValue) ;
+  bool isInRange = inRange(value, nullptr, &clipValue);
+
+  if(!isInRange && !isSilentClippingEnabled()) {
+      if (std::abs(clipValue - value) > std::numeric_limits<double>::epsilon()) {
+         throwOutOfRangeError(*this, value, nullptr);
+      } else {
+         printOutOfRangeWarning(*this, value, nullptr);
+      }
+  }
 
   if (clipValue != _value) {
     setValueDirty() ;
@@ -242,7 +301,15 @@ void RooRealVar::setVal(double value)
 void RooRealVar::setVal(double value, const char* rangeName)
 {
   double clipValue ;
-  inRange(value,rangeName,&clipValue) ;
+  bool isInRange = inRange(value,rangeName,&clipValue) ;
+
+  if(!isInRange && !isSilentClippingEnabled()) {
+      if (std::abs(clipValue - value) > std::numeric_limits<double>::epsilon()) {
+         throwOutOfRangeError(*this, value, rangeName);
+      } else {
+         printOutOfRangeWarning(*this, value, rangeName);
+      }
+  }
 
   if (clipValue != _value) {
     setValueDirty() ;
@@ -275,7 +342,7 @@ RooErrorVar* RooRealVar::errorVar() const
 
 bool RooRealVar::hasBinning(const char* name) const
 {
-  return sharedProp()->_altBinning.find(name) != sharedProp()->_altBinning.end();
+  return sharedProp()->_altBinning.find(name) != sharedProp()->_altBinning.end() || _altNonSharedBinning.find(name) != _altNonSharedBinning.end();
 }
 
 
@@ -286,9 +353,9 @@ bool RooRealVar::hasBinning(const char* name) const
 /// a reference to the default binning is returned. If verbose is true a message
 /// is printed if a binning is created on the fly.
 
-const RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool createOnTheFly) const
+const RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool createOnTheFly, bool shared) const
 {
-  return const_cast<RooRealVar*>(this)->getBinning(name, verbose, createOnTheFly) ;
+  return const_cast<RooRealVar*>(this)->getBinning(name, verbose, createOnTheFly, shared) ;
 }
 
 
@@ -299,7 +366,7 @@ const RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool
 /// a reference to the default binning is returned. If verbose is true a message
 /// is printed if a binning is created on the fly.
 
-RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool createOnTheFly)
+RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool createOnTheFly, bool shared)
 {
   // Return default (normalization) binning and range if no name is specified
   if (name==nullptr) {
@@ -335,7 +402,11 @@ RooAbsBinning& RooRealVar::getBinning(const char* name, bool verbose, bool creat
     coutI(Eval) << "RooRealVar::getBinning(" << GetName() << ") new range named '"
       << name << "' created with default bounds" << std::endl ;
   }
-  sharedProp()->_altBinning[name] = binning;
+  if(shared) {
+    sharedProp()->_altBinning[name] = binning;
+  } else {
+    _altNonSharedBinning[name].reset(binning);
+  }
 
   return *binning ;
 }
@@ -361,29 +432,48 @@ std::list<std::string> RooRealVar::getBinningNames() const
   return binningNames;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+/// Remove a named binning (or a named range, which are stored internally as binnings)
+
+void RooRealVar::removeBinning(const char* name) {
+  // Remove any old binning with this name
+  auto sharedProps = sharedProp();
+  auto item = sharedProps->_altBinning.find(name);
+  if (item != sharedProps->_altBinning.end()) {
+    item->second->removeHook(*this);
+    if (sharedProps->_ownBinnings)
+         delete item->second;
+
+    sharedProps->_altBinning.erase(item);
+  }
+  auto item2 = _altNonSharedBinning.find(name);
+  if (item2 != _altNonSharedBinning.end()) {
+    item2->second->removeHook(*this);
+    _altNonSharedBinning.erase(item2);
+  }
+}
+
+
+
 void RooRealVar::removeMin(const char* name) {
   getBinning(name).setMin(-RooNumber::infinity());
 }
 void RooRealVar::removeMax(const char* name) {
   getBinning(name).setMax(RooNumber::infinity());
 }
-void RooRealVar::removeRange(const char* name) {
-  getBinning(name).setRange(-RooNumber::infinity(),RooNumber::infinity());
-}
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Create a uniform binning under name 'name' for this variable.
 /// \param[in] nBins Number of bins. The limits are taken from the currently set limits.
 /// \param[in] name Optional name. If name is null, install as default binning.
-void RooRealVar::setBins(Int_t nBins, const char* name) {
-  setBinning(RooUniformBinning(getMin(name),getMax(name),nBins),name);
+void RooRealVar::setBins(Int_t nBins, const char* name, bool shared) {
+  setBinning(RooUniformBinning(getMin(name),getMax(name),nBins),name,shared);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Add given binning under name 'name' with this variable. If name is null,
 /// the binning is installed as the default binning.
-void RooRealVar::setBinning(const RooAbsBinning& binning, const char* name)
+void RooRealVar::setBinning(const RooAbsBinning& binning, const char* name, bool shared)
 {
   std::unique_ptr<RooAbsBinning> newBinning( binning.clone() );
 
@@ -396,26 +486,13 @@ void RooRealVar::setBinning(const RooAbsBinning& binning, const char* name)
     _binning = std::move(newBinning);
   } else {
     // Remove any old binning with this name
-    auto sharedProps = sharedProp();
-    auto item = sharedProps->_altBinning.find(name);
-    if (item != sharedProps->_altBinning.end()) {
-      item->second->removeHook(*this);
-      if (sharedProps->_ownBinnings)
-        delete item->second;
-
-      sharedProps->_altBinning.erase(item);
-    }
-    auto item2 = _altNonSharedBinning.find(name);
-    if (item2 != _altNonSharedBinning.end()) {
-      item2->second->removeHook(*this);
-      _altNonSharedBinning.erase(item2);
-    }
+    removeBinning(name);
 
     // Install new
     newBinning->SetName(name) ;
     newBinning->SetTitle(name) ;
     newBinning->insertHook(*this) ;
-    if (newBinning->isShareable()) {
+    if (newBinning->isShareable() && shared) {
       sharedProp()->_altBinning[name] = newBinning.release();
     } else {
       _altNonSharedBinning[name] = std::move(newBinning);
@@ -429,13 +506,13 @@ void RooRealVar::setBinning(const RooAbsBinning& binning, const char* name)
 /// Set minimum of name range to given value. If name is null
 /// minimum of default range is set
 
-void RooRealVar::setMin(const char* name, double value)
+void RooRealVar::setMin(const char* name, double value, bool shared)
 {
   // Set new minimum of fit range
-  RooAbsBinning& binning = getBinning(name,true,true) ;
+  RooAbsBinning& binning = getBinning(name,true,true,shared) ;
 
   // Check if new limit is consistent
-  if (value >= getMax()) {
+  if (value > getMax()) {
     coutW(InputArguments) << "RooRealVar::setMin(" << GetName()
            << "): Proposed new fit min. larger than max., setting min. to max." << std::endl ;
     binning.setMin(getMax()) ;
@@ -459,10 +536,10 @@ void RooRealVar::setMin(const char* name, double value)
 /// Set maximum of name range to given value. If name is null
 /// maximum of default range is set
 
-void RooRealVar::setMax(const char* name, double value)
+void RooRealVar::setMax(const char* name, double value, bool shared)
 {
   // Set new maximum of fit range
-  RooAbsBinning& binning = getBinning(name,true,true) ;
+  RooAbsBinning& binning = getBinning(name,true,true,shared) ;
 
   // Check if new limit is consistent
   if (value < getMin()) {
@@ -494,12 +571,12 @@ void RooRealVar::setMax(const char* name, double value)
 /// plotting). If the name is `nullptr`, the function sets the limits of the default range.
 /// \param[in] min Miniminum of the range.
 /// \param[in] max Maximum of the range.
-void RooRealVar::setRange(const char* name, double min, double max)
+void RooRealVar::setRange(const char* name, double min, double max, bool shared)
 {
-  bool exists = name == nullptr || sharedProp()->_altBinning.count(name) > 0;
+  bool exists = name == nullptr || sharedProp()->_altBinning.count(name) > 0 || _altNonSharedBinning.count(name) > 0;
 
   // Set new fit range
-  RooAbsBinning& binning = getBinning(name,false,true) ;
+  RooAbsBinning& binning = getBinning(name,false,true,shared) ;
 
   // Check if new limit is consistent
   if (min>max) {
@@ -525,10 +602,10 @@ void RooRealVar::setRange(const char* name, double min, double max)
 /// Set or modify a parameterised range, i.e., a range the varies in dependence
 /// of parameters.
 /// See setRange() for more details.
-void RooRealVar::setRange(const char* name, RooAbsReal& min, RooAbsReal& max)
+void RooRealVar::setRange(const char* name, RooAbsReal& min, RooAbsReal& max, bool shared)
 {
   RooParamBinning pb(min,max,100) ;
-  setBinning(pb,name) ;
+  setBinning(pb,name,shared) ;
 }
 
 
@@ -680,63 +757,63 @@ bool RooRealVar::readFromStream(istream& is, bool compact, bool verbose)
 ////////////////////////////////////////////////////////////////////////////////
 /// Write object contents to given stream
 
-void RooRealVar::writeToStream(ostream& os, bool compact) const
+void RooRealVar::writeToStream(ostream &os, bool compact) const
 {
-  if (compact) {
-    // Write value only
-    os << getVal() ;
-  } else {
+   if (compact) {
+      // Write value only
+      os << getVal();
+      return;
+   }
 
-    // Write value with error (if not zero)
-    if (_printScientific) {
-      char fmtVal[16];
-      char fmtErr[16];
-      snprintf(fmtVal,16,"%%.%de",_printSigDigits) ;
-      snprintf(fmtErr,16,"%%.%de",(_printSigDigits+1)/2) ;
-      if (_value>=0) os << " " ;
-      os << Form(fmtVal,_value) ;
+   // Write value with error (if not zero)
+   if (_printScientific) {
+      std::stringstream text;
 
+      int nDigitsVal = _printSigDigits;
+      int nDigitsErr = (_printSigDigits + 1) / 2;
+
+      text << std::scientific;
+
+      if (_value >= 0)
+         text << " ";
+      text << std::setprecision(nDigitsVal) << _value;
+
+      text << std::setprecision(nDigitsErr) << " +/- ";
       if (hasAsymError()) {
-   os << " +/- (" << Form(fmtErr,getAsymErrorLo())
-      << ", " << Form(fmtErr,getAsymErrorHi()) << ")" ;
-      } else  if (hasError()) {
-   os << " +/- " << Form(fmtErr,getError()) ;
+         text << "(" << getAsymErrorLo() << ", " << getAsymErrorHi() << ")";
+      } else if (hasError()) {
+         text << getError();
       }
 
-      os << " " ;
-    } else {
-      os << format(_printSigDigits,"EFA") << " " ;
-    }
+      os << text.str() << " ";
+   } else {
+      os << format(_printSigDigits, "EFA") << " ";
+   }
 
-    // Append limits if not constants
-    if (isConstant()) {
-      os << "C " ;
-    }
+   // Append limits if not constants
+   if (isConstant()) {
+      os << "C ";
+   }
 
-    // Append fit limits
-    os << "L(" ;
-    if(hasMin()) {
-      os << getMin();
-    }
-    else {
-      os << "-INF";
-    }
-    if(hasMax()) {
-      os << " - " << getMax() ;
-    }
-    else {
-      os << " - +INF";
-    }
-    os << ") " ;
+   // Append fit limits
+   if (hasMin()) {
+      os << "L(" << getMin();
+   } else {
+      os << "L(-INF";
+   }
+   if (hasMax()) {
+      os << " - " << getMax() << ") ";
+   } else {
+      os << " - +INF) ";
+   }
 
-    if (getBins()!=100) {
-      os << "B(" << getBins() << ") " ;
-    }
+   if (getBins() != 0) {
+      os << "B(" << getBins() << ") ";
+   }
 
-    // Add comment with unit, if unit exists
-    if (!_unit.IsNull())
-      os << "// [" << getUnit() << "]" ;
-  }
+   // Add comment with unit, if unit exists
+   if (!_unit.IsNull())
+      os << "// [" << getUnit() << "]";
 }
 
 
@@ -783,7 +860,7 @@ void RooRealVar::printExtras(ostream& os) const
   }
   os << ") " ;
 
-  if (getBins()!=100) {
+  if (getBins()!=0) {
     os << "B(" << getBins() << ") " ;
   }
 
@@ -936,107 +1013,74 @@ std::string RooRealVar::format(Int_t sigDigits, const char *options) const
   }
   Int_t leadingDigitErr= (Int_t)floor(log10(std::abs(_error+1e-10)));
   Int_t whereVal= leadingDigitVal - sigDigits + 1;
-  Int_t whereErr= leadingDigitErr - sigDigits + 1;
-  char fmtVal[16];
-  char fmtErr[16];
+  Int_t whereErr = leadingDigitErr - sigDigits + 1;
 
   if (_value<0) whereVal -= 1 ;
-  snprintf(fmtVal,16,"%%.%df", whereVal < 0 ? -whereVal : 0);
-  snprintf(fmtErr,16,"%%.%df", whereErr < 0 ? -whereErr : 0);
-  std::string text;
-  if(latexMode) text += "$";
+  int nDigitsVal = whereVal < 0 ? -whereVal : 0;
+  int nDigitsErr = whereErr < 0 ? -whereErr : 0;
+
+  std::stringstream text;
+
+  if (latexMode)
+     text << "$";
   // begin the string with "<name> = " if requested
   if(showName || showTitle) {
     if (latexTableMode && latexVerbatimName) {
-      text += "\\verb+";
+       text << "\\verb+";
     }
-    text += label;
-    if (latexVerbatimName) text += "+";
+    text << label;
+    if (latexVerbatimName)
+       text << "+";
 
     if (!latexTableMode) {
-      text += " = ";
+       text << " = ";
     } else {
-      text += " $ & $ ";
+       text << " $ & $ ";
     }
   }
 
   // Add leading space if value is positive
-  if (_value>=0) text += " ";
+  if (_value >= 0)
+     text << " ";
 
   // append our value if requested
-  char buffer[256];
+  text << std::fixed;
   if(!hideValue) {
-    chopAt(_value, whereVal);
-    snprintf(buffer, 256,fmtVal, _value);
-    text += buffer;
+     text << std::setprecision(nDigitsVal) << _value;
   }
+  text << std::setprecision(nDigitsErr); // we only print errors from now on
 
   // append our error if requested and this variable is not constant
   if(hasError(false) && showError && !(asymError && hasAsymError(false))) {
     if(tlatexMode) {
-      text += " #pm ";
+       text << " #pm " << getError();
     }
     else {
-      text += latexMode ? "\\pm " : " +/- ";
+       text << (latexMode ? "\\pm " : " +/- ") << getError();
     }
-    snprintf(buffer, 256,fmtErr, getError());
-    text += buffer;
   }
 
   if (asymError && hasAsymError() && showError) {
     if(tlatexMode) {
-      text += " #pm _{";
-      snprintf(buffer, 256,fmtErr, getAsymErrorLo());
-      text += buffer;
-      text += "}^{+";
-      snprintf(buffer, 256,fmtErr, getAsymErrorHi());
-      text += buffer;
-      text += "}";
+       text << " #pm _{" << getAsymErrorLo() << "}^{+" << getAsymErrorHi() << "}";
     }
     else if(latexMode) {
-      text += "\\pm _{";
-      snprintf(buffer, 256,fmtErr, getAsymErrorLo());
-      text += buffer;
-      text += "}^{+";
-      snprintf(buffer, 256,fmtErr, getAsymErrorHi());
-      text += buffer;
-      text += "}";
+       text << "\\pm _{" << getAsymErrorLo() << "}^{+" << getAsymErrorHi() << "}";
     }
     else {
-      text += " +/-  (";
-      snprintf(buffer, 256, fmtErr, getAsymErrorLo());
-      text += buffer;
-      text += ", ";
-      snprintf(buffer, 256, fmtErr, getAsymErrorHi());
-      text += buffer;
-      text += ")";
+       text << " +/-  (" << getAsymErrorLo() << ", " << getAsymErrorHi() << ")";
     }
 
   }
 
   // append our units if requested
   if(!_unit.IsNull() && showUnit) {
-    text += ' ';
-    text += _unit;
+     text << ' ' << _unit;
   }
-  if(latexMode) text += "$";
-  return text;
+  if (latexMode)
+     text << "$";
+  return text.str();
 }
-
-
-
-////////////////////////////////////////////////////////////////////////////////
-/// Utility to calculate number of decimals to show
-/// based on magnitude of error
-
-double RooRealVar::chopAt(double what, Int_t where) const
-{
-  double scale= pow(10.0,where);
-  Int_t trunc= (Int_t)floor(what/scale + 0.5);
-  return (double)trunc*scale;
-}
-
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Overload RooAbsReal::attachToTree to also attach

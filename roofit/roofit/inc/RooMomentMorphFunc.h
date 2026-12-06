@@ -77,8 +77,8 @@ protected:
       const RooRealVar *frac(Int_t i) const;
       void calculateFractions(const RooMomentMorphFunc &self, bool verbose = true) const;
    };
-   mutable RooObjCacheManager _cacheMgr; //! The cache manager
-   mutable RooArgSet *_curNormSet = nullptr; //! Current normalization set
+   mutable RooObjCacheManager _cacheMgr; ///<! The cache manager
+   mutable RooArgSet *_curNormSet = nullptr; ///<! Current normalization set
 
    friend class CacheElem; // Cache needs to be able to clear _norm pointer
 
@@ -94,11 +94,11 @@ protected:
    RooRealProxy m;
    RooSetProxy _varList;
    RooListProxy _pdfList;
-   mutable TVectorD *_mref = nullptr;
+   TVectorD *_mref = nullptr;
 
-   mutable TMatrixD *_M = nullptr;
+   TMatrixD *_M = nullptr;
 
-   Setting _setting;
+   Setting _setting = Linear;
 
    bool _useHorizMorph = true;
 

@@ -22,6 +22,7 @@ Implements GUI for editing line attributes.
 #include "TGColorSelect.h"
 #include "TGComboBox.h"
 #include "TColor.h"
+#include "TVirtualX.h"
 #include "TGraph.h"
 #include "TGLabel.h"
 #include "TGSlider.h"
@@ -29,7 +30,6 @@ Implements GUI for editing line attributes.
 #include "TCanvas.h"
 #include "TROOT.h"
 
-ClassImp(TAttLineEditor);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Constructor of line attributes GUI.
@@ -101,7 +101,7 @@ TAttLineEditor::~TAttLineEditor()
 void TAttLineEditor::ConnectSignals2Slots()
 {
    fColorSelect->Connect("ColorSelected(Pixel_t)", "TAttLineEditor", this, "DoLineColor(Pixel_t)");
-   fColorSelect->Connect("AlphaColorSelected(ULong_t)", "TAttLineEditor", this, "DoLineAlphaColor(ULong_t)");
+   fColorSelect->Connect("AlphaColorSelected(ULongptr_t)", "TAttLineEditor", this, "DoLineAlphaColor(ULongptr_t)");
    fStyleCombo->Connect("Selected(Int_t)", "TAttLineEditor", this, "DoLineStyle(Int_t)");
    fWidthCombo->Connect("Selected(Int_t)", "TAttLineEditor", this, "DoLineWidth(Int_t)");
    fAlpha->Connect("Released()","TAttLineEditor", this, "DoAlpha()");
@@ -126,13 +126,13 @@ void TAttLineEditor::SetModel(TObject* obj)
    fStyleCombo->Select(fAttLine->GetLineStyle());
 
    if (obj->InheritsFrom(TGraph::Class())) {
-      fWidthCombo->Select(TMath::Abs(fAttLine->GetLineWidth()%100));
+      fWidthCombo->Select(std::abs(fAttLine->GetLineWidth()%100));
    } else {
       fWidthCombo->Select(fAttLine->GetLineWidth());
    }
 
    Color_t c = fAttLine->GetLineColor();
-   Pixel_t p = TColor::Number2Pixel(c);
+   Pixel_t p = TVirtualX::Number2Pixel(c);
    fColorSelect->SetColor(p);
 
    if (fInit) ConnectSignals2Slots();
@@ -151,9 +151,9 @@ void TAttLineEditor::SetModel(TObject* obj)
 void TAttLineEditor::DoLineColor(Pixel_t color)
 {
    if (fAvoidSignal) return;
-   fAttLine->SetLineColor(TColor::GetColor(color));
+   fAttLine->SetLineColor(TVirtualX::Pixel2Number(color));
 
-   if (TColor *tcolor = gROOT->GetColor(TColor::GetColor(color))) {
+   if (TColor *tcolor = gROOT->GetColor(TVirtualX::Pixel2Number(color))) {
       fAlpha->SetPosition((Int_t)(tcolor->GetAlpha()*1000));
       fAlphaField->SetNumber(tcolor->GetAlpha());
    }
@@ -199,7 +199,7 @@ void TAttLineEditor::DoLineWidth(Int_t width)
       if (graphLineWidth >= 0) {
          fAttLine->SetLineWidth(graphLineWidth+width);
       } else {
-         fAttLine->SetLineWidth(-(TMath::Abs(graphLineWidth)+width));
+         fAttLine->SetLineWidth(-(std::abs(graphLineWidth)+width));
       }
    } else if (fAttLine) {
       fAttLine->SetLineWidth(width);

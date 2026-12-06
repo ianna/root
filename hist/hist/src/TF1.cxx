@@ -9,10 +9,7 @@
  * For the list of contributors see $ROOTSYS/README/CREDITS.             *
  *************************************************************************/
 
-#include <iostream>
-#include <memory>
 #include "strlcpy.h"
-#include "snprintf.h"
 #include "TROOT.h"
 #include "TBuffer.h"
 #include "TMath.h"
@@ -53,9 +50,13 @@
 #include "Math/ChebyshevPol.h"
 #include "Fit/FitResult.h"
 // for I/O backward compatibility
-#include "v5/TF1Data.h"
+#include "ROOT/v5/TF1Data.h"
 
 #include "AnalyticalIntegrals.h"
+
+#include <cstdio>
+#include <iostream>
+#include <memory>
 
 std::atomic<Bool_t> TF1::fgAbsValue(kFALSE);
 Bool_t TF1::fgRejectPoint = kFALSE;
@@ -147,7 +148,6 @@ static void R__v5TF1Updater(Int_t nobjects, TObject **from, TObject **to)
 
 int R__RegisterTF1UpdaterTrigger = R__SetClonesArrayTF1Updater(R__v5TF1Updater);
 
-ClassImp(TF1);
 
 // class wrapping evaluation of TF1(x) - y0
 class GFunc {
@@ -283,7 +283,7 @@ Begin_Macro(source)
 }
 End_Macro
 
-#### Case 3: inline expression using a user defined CLING function by name
+#### Case 3: inline expression using a user defined Cling function by name
 
 ~~~~{.cpp}
 Double_t myFunc(double x) { return x+sin(x); }
@@ -472,7 +472,7 @@ class  MyFunction {
 {
     ....
    MyFunction *fptr = new MyFunction(....);  // create the user function class
-   auto f = new TF1("f",fptr,&MyFunction::Evaluate,0,1,npar,"MyFunction","Evaluate");   // create TF1 class.
+   auto f = new TF1("f",fptr,&MyFunction::Evaluate,0,1,npar);   // create TF1 class.
 
    .....
 }
@@ -692,7 +692,7 @@ TF1::TF1(const char *name, const char *formula, Double_t xmin, Double_t xmax, Op
 /// Same constructor as above (for TFormula based function) but passing an option strings
 ///  available options
 ///  VEC -  vectorize the formula expressions (not possible for lambda based expressions)
-///  NL   - function is not stores in the global list of functions
+///  NL   - function is not stored in the global list of functions
 ///  GL   -  function will be always stored in the global list of functions ,
 ///         independently of the global setting of TF1::DefaultAddToGlobalList
 ///////////////////////////////////////////////////////////////////////////////////
@@ -700,7 +700,7 @@ TF1::TF1(const char *name, const char *formula, Double_t xmin, Double_t xmax, Op
 {}
 
 ////////////////////////////////////////////////////////////////////////////////
-/// F1 constructor using name of an interpreted function.
+/// TF1 constructor using name of an interpreted function.
 ///
 ///  Creates a function of type C between xmin and xmax.
 ///  name is the name of an interpreted C++ function.
@@ -1029,7 +1029,13 @@ void TF1::Copy(TObject &obj) const
    ((TF1 &)obj).fParMax    = fParMax;
    ((TF1 &)obj).fParent    = fParent;
    ((TF1 &)obj).fSave      = fSave;
-   ((TF1 &)obj).fHistogram = nullptr;
+   if (fHistogram) {
+      auto *h1 = (TH1 *)fHistogram->Clone();
+      h1->SetDirectory(nullptr);
+      ((TF1 &)obj).fHistogram = h1;
+   } else {
+      ((TF1 &)obj).fHistogram = nullptr;
+   }
    ((TF1 &)obj).fMethodCall = nullptr;
    ((TF1 &)obj).fNormalized = fNormalized;
    ((TF1 &)obj).fNormIntegral = fNormIntegral;
@@ -1448,6 +1454,29 @@ Double_t TF1::Eval(Double_t x, Double_t y, Double_t z, Double_t t) const
    return ((TF1 *)this)->EvalPar(xx, pp);
 }
 
+#ifdef R__HAS_STD_EXPERIMENTAL_SIMD
+
+// Internal to TF1. Evaluates Vectorized TF1 on data of type Double_v
+// The compiler should be able to inline this.
+double TF1::EvalParVec(const Double_t *data, const Double_t *params)
+{
+   assert(fType == EFType::kTemplVec);
+   std::vector<ROOT::Double_v> d(fNdim);
+   ROOT::Double_v res;
+
+   for (auto i = 0; i < fNdim; i++) {
+      d[i] = ROOT::Double_v(data[i]);
+   }
+
+   if (fFunctor) {
+      res = ((TF1FunctorPointerImpl<ROOT::Double_v> *)fFunctor.get())->fImpl(d.data(), params);
+   } else {
+      //    res = GetSave(x);
+      return TMath::SignalingNaN();
+   }
+   return res[0];
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Evaluate function with given coordinates and parameters.
@@ -1503,7 +1532,7 @@ Double_t TF1::EvalPar(const Double_t *x, const Double_t *params)
       return result;
    }
 
-#ifdef R__HAS_VECCORE
+#ifdef R__HAS_STD_EXPERIMENTAL_SIMD
    if (fType == EFType::kTemplVec) {
       if (fFunctor) {
          if (params) result =  EvalParVec(x, params);
@@ -2545,6 +2574,7 @@ void TF1::InitStandardFunctions()
 
    }
 }
+
 ////////////////////////////////////////////////////////////////////////////////
 /// IntegralOneDim or analytical integral
 

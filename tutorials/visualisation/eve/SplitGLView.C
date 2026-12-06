@@ -23,7 +23,6 @@
 #include "TGLLogicalShape.h"
 #include "HelpText.h"
 #include "TClass.h"
-#include "Riostream.h"
 #include "TEnv.h"
 #include "TGListTree.h"
 #include "TOrdCollection.h"
@@ -232,7 +231,6 @@ public:
 TEveProjectionManager *gRPhiMgr = nullptr;
 TEveProjectionManager *gRhoZMgr = nullptr;
 
-ClassImp(TGShapedToolTip) ClassImp(HtmlObjTable) ClassImp(HtmlSummary) ClassImp(SplitGLView)
 
    HtmlSummary *SplitGLView::fgHtmlSummary = nullptr;
 TGHtml *SplitGLView::fgHtml = nullptr;
@@ -301,7 +299,8 @@ void TGShapedToolTip::Refresh()
       nlines++;
       img->DrawText(fTextX, fTextY + (nlines * size), s, size, fTextCol, ar);
    }
-   img->PaintImage(fId, 0, 0, 0, 0, 0, 0, "opaque");
+   // use instead deprecated img->PaintImage()
+   TASUtils::PaintImage(img, fId, 0, 0, kTRUE);
    free(string);
    delete img;
    gVirtualX->Update();
@@ -1377,7 +1376,7 @@ void SplitGLView::UpdateSummary()
    }
 }
 
-#ifdef __CINT__
+#ifdef __CLING__
 void SplitGLView()
 {
    printf("This script is used via ACLiC by the macro \"alice_esd_split.C\"\n");

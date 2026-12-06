@@ -28,10 +28,10 @@ class RooStepFunction : public RooAbsReal {
 
   RooStepFunction() {}
   RooStepFunction(const char *name, const char *title,
-        RooAbsReal& x, const RooArgList& coefList, const RooArgList& limits, bool interpolate=false) ;
+        RooAbsReal& x, const RooArgList& coefList, const RooArgList& boundaryList, bool interpolate=false) ;
 
   RooStepFunction(const RooStepFunction& other, const char *name = nullptr);
-  TObject* clone(const char* newname) const override { return new RooStepFunction(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooStepFunction(*this, newname); }
 
   const RooArgList& coefficients() { return _coefList; }
   const RooArgList& boundaries() { return _boundaryList; }
@@ -51,8 +51,8 @@ class RooStepFunction : public RooAbsReal {
   RooListProxy _coefList ;
   RooListProxy _boundaryList ;
   bool       _interpolate = false;
-  mutable std::vector<double> _coefCache; //!
-  mutable std::vector<double> _boundaryCache; //!
+  mutable std::vector<double> _coefCache; ///<!
+  mutable std::vector<double> _boundaryCache; ///<!
 
   ClassDefOverride(RooStepFunction,1) //  Step Function
 };

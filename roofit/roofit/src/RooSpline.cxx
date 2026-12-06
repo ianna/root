@@ -54,8 +54,8 @@ frame->Draw();
 /// \param[in] order The order of the spline (3 or 5).
 /// \param[in] logx If true, the x values are logarithmically scaled before spline creation.
 /// \param[in] logy If true, the y values are logarithmically scaled before spline creation.
-RooSpline::RooSpline(const char *name, const char *title, RooAbsReal &x, const TGraph &gr, int order, bool logy,
-                     bool logx)
+RooSpline::RooSpline(const char *name, const char *title, RooAbsReal &x, const TGraph &gr, int order, bool logx,
+                     bool logy)
    : RooSpline(name, title, x, {gr.GetX(), gr.GetX() + gr.GetN()}, {gr.GetY(), gr.GetY() + gr.GetN()}, order, logx,
                logy)
 {
@@ -128,4 +128,16 @@ double RooSpline::evaluate() const
 {
    const double x_val = (!_logx) ? _x : std::exp(_x);
    return (!_logy) ? _spline->Eval(x_val) : std::exp(_spline->Eval(x_val));
+}
+
+/// Return the order of the spline
+int RooSpline::order() const
+{
+   // RooSpline currently doesn’t store the order explicitly, so infer from TSpline dynamic type.
+   // (Constructor uses TSpline3 for order=3 and TSpline5 for order=5.)
+   if (dynamic_cast<TSpline5 const *>(_spline.get()))
+      return 5;
+   if (dynamic_cast<TSpline3 const *>(_spline.get()))
+      return 3;
+   return 3; // reasonable default / forward compatibility
 }

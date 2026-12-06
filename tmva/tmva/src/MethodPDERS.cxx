@@ -92,7 +92,6 @@ namespace TMVA {
 
 REGISTER_METHOD(PDERS)
 
-ClassImp(TMVA::MethodPDERS);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// standard constructor for the PDERS method
@@ -360,7 +359,6 @@ void TMVA::MethodPDERS::Train( void )
    SetVolumeElement();
 
    fInitializedVolumeEle = kTRUE;
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

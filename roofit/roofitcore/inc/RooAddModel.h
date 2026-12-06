@@ -19,7 +19,6 @@
 #include "RooResolutionModel.h"
 #include "RooListProxy.h"
 #include "RooSetProxy.h"
-#include "RooAICRegistry.h"
 #include "RooObjCacheManager.h"
 
 class AddCacheElem;
@@ -30,7 +29,7 @@ public:
   RooAddModel() ;
   RooAddModel(const char *name, const char *title, const RooArgList& pdfList, const RooArgList& coefList, bool ownPdfList=false) ;
   RooAddModel(const RooAddModel& other, const char* name=nullptr) ;
-  TObject* clone(const char* newname) const override { return new RooAddModel(*this,newname) ; }
+  TObject* clone(const char* newname=nullptr) const override { return new RooAddModel(*this,newname) ; }
   RooResolutionModel* convolution(RooFormulaVar* basis, RooAbsArg* owner) const override ;
 
   double evaluate() const override ;
@@ -45,7 +44,8 @@ public:
     // Force RooRealIntegral to offer all observables for internal integration
     return true ;
   }
-  Int_t getAnalyticalIntegralWN(RooArgSet& allVars, RooArgSet& numVars, const RooArgSet* normSet, const char* rangeName=nullptr) const override ;
+  Int_t getAnalyticalIntegralWN(RooArgSet &allVars, RooArgSet &analVars, const RooArgSet *normSet,
+                                const char *rangeName = nullptr) const override;
   double analyticalIntegralWN(Int_t code, const RooArgSet* normSet, const char* rangeName=nullptr) const override ;
 
   /// Model is self normalized when used as p.d.f
@@ -113,20 +113,18 @@ protected:
 
   mutable RooObjCacheManager _intCacheMgr ; ///<! Manager of cache with integrals
 
-  mutable RooAICRegistry _codeReg = 10; ///<! Registry of component analytical integration codes
-
   RooListProxy _pdfList ;   ///<  List of component PDFs
   RooListProxy _coefList ;  ///<  List of coefficients
-  mutable RooArgList* _snormList{nullptr};  ///<!  List of supplemental normalization factors
+  RooArgList *_snormList{nullptr}; ///<!  List of supplemental normalization factors
 
   bool _haveLastCoef = false;    ///<  Flag indicating if last PDFs coefficient was supplied in the constructor
   bool _allExtendable = false;   ///<  Flag indicating if all PDF components are extendable
 
   mutable Int_t _coefErrCount ; ///<! Coefficient error counter
 
-  mutable RooArgSet _ownedComps ; ///<! Owned components
+  RooArgSet _ownedComps; ///<! Owned components
 
-private:
+  private:
 
   ClassDefOverride(RooAddModel,3) // Resolution model representing a sum of resolution models
 };

@@ -3,17 +3,32 @@ set(CTEST_BUILD_NAME
 enable_testing()
 
 # LLVM builds (not installed llvm) provides gtest.
-if (NOT TARGET gtest)
+if (NOT TARGET GTest::gtest AND NOT TARGET gtest)
   include(GoogleTest)
 endif()
 
+# Google Benchmark backs the perf-as-validity tests. Fetch it the same way
+# as gtest when the build doesn't already provide it. Standalone-only: when
+# CppInterOp is embedded (e.g. in ROOT) we must not pull an extra
+# ExternalProject into the host build. Skipped on WASM (unsupported there).
+if (CPPINTEROP_BUILT_STANDALONE AND NOT EMSCRIPTEN
+    AND NOT TARGET benchmark::benchmark AND NOT TARGET benchmark)
+  include(GoogleBenchmark)
+endif()
+
 if(EMSCRIPTEN)
-  set(gtest_libs gtest gmock)
+  if (TARGET GTest::gtest)
+    # Target names in CMake >= v3.23
+    set(gtest_libs GTest::gtest GTest::gmock)
+  else()
+    set(gtest_libs gtest gmock)
+  endif()
 else()
-  set(gtest_libs gtest gtest_main)
-  # Clang prior than clang13 (I think) merges both gmock into gtest.
-  if (TARGET gmock)
-    list(APPEND gtest_libs gmock gmock_main)
+  if (TARGET GTest::gtest)
+    # Target names in CMake >= v3.23
+    set(gtest_libs GTest::gtest GTest::gmock GTest::gtest_main)
+  else()
+    set(gtest_libs gtest gtest_main gmock)
   endif()
   set(link_pthreads_lib pthread)
 endif()
@@ -24,24 +39,57 @@ add_dependencies(CppInterOpUnitTests clangCppInterOp)
 
 set (TIMEOUT_VALUE 2400)
 function(add_cppinterop_unittest name)
-  add_executable(${name} EXCLUDE_FROM_ALL ${ARGN})
+  if(EMSCRIPTEN)
+    add_executable(${name} EXCLUDE_FROM_ALL ${ARGN} main.cpp)
+  else()
+    add_executable(${name} EXCLUDE_FROM_ALL ${ARGN})
+  endif()
+  if(NOT LLVM_ENABLE_RTTI)
+    if(MSVC)
+      target_compile_options(${name} PRIVATE "/GR-")
+    else()
+      target_compile_options(${name} PRIVATE "-fno-rtti")
+    endif()
+  endif()
   add_dependencies(CppInterOpUnitTests ${name})
-  target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${GTEST_INCLUDE_DIR})
+  # Ensure .inc files are generated before test compilation starts.
+  if(TARGET CppInterOpTableGen)
+    add_dependencies(${name} CppInterOpTableGen)
+  endif()
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${GTEST_INCLUDE_DIR})
   set_property(TARGET ${name} PROPERTY RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-if(WIN32)
-  target_link_libraries(${name} PUBLIC ${ARG_LIBRARIES} ${gtest_libs})
-  set_property(TARGET ${name} APPEND_STRING PROPERTY LINK_FLAGS "${MSVC_EXPORTS}")
-else()
-  target_link_libraries(${name} PRIVATE ${ARG_LIBRARIES} ${gtest_libs} ${link_pthreads_lib})
-endif()
-  add_test(NAME cppinterop-${name} COMMAND ${name})
+  export_executable_symbols(${name})
+
+  if(WIN32)
+    target_link_libraries(${name} PRIVATE ${gtest_libs})
+    set_property(TARGET ${name} APPEND_STRING PROPERTY LINK_FLAGS "${MSVC_EXPORTS}")
+  else()
+    target_link_libraries(${name} PRIVATE ${gtest_libs} ${link_pthreads_lib})
+  endif()
+  target_link_libraries(${name} PRIVATE clangCppInterOp)
+  if(EMSCRIPTEN)
+    if (BUILD_SHARED_LIBS)
+      target_compile_definitions(${name} PRIVATE "EMSCRIPTEN_SHARED_LIBRARY")
+    else()
+      target_compile_definitions(${name} PRIVATE "EMSCRIPTEN_STATIC_LIBRARY")
+    endif()
+    target_compile_options(${name} PRIVATE ${CPPINTEROP_COMMON_WASM_TEST_COMPILE_FLAGS})
+    target_link_options(${name} PRIVATE ${CPPINTEROP_COMMON_WASM_TEST_LINK_FLAGS})
+    # Without this cmake will try and get node to run the html file.
+    # This guarantees that it runs the js file, and uses emsdks node.
+    add_test(NAME cppinterop-${name} COMMAND $ENV{EMSDK_NODE} ${name}.js)
+  else()
+    add_test(NAME cppinterop-${name} COMMAND ${name})
+    set(EXTRA_PATH_TEST_BINARIES /bin/$<CONFIG>/)
+  endif()
+  set_output_directory(${name}
+    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/${EXTRA_PATH_TEST_BINARIES}
+    LIBRARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/${EXTRA_PATH_TEST_BINARIES}
+  )
+
   set_tests_properties(cppinterop-${name} PROPERTIES
-                       TIMEOUT "${TIMEOUT_VALUE}"
-                       ENVIRONMENT "CPLUS_INCLUDE_PATH=${CMAKE_BINARY_DIR}/etc"
-                       LABELS
-                       DEPENDS)
-  # FIXME: Just call gtest_add_tests this function is available.
-  #gtest_add_tests(${name} "${Arguments}" AUTO)
+                        TIMEOUT "${TIMEOUT_VALUE}"
+                        ENVIRONMENT "CPLUS_INCLUDE_PATH=${CMAKE_BINARY_DIR}/etc")
 endfunction()
 
 add_subdirectory(CppInterOp)

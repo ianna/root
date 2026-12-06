@@ -29,6 +29,7 @@ In extended mode, a
 #include <RooAbsData.h>
 #include <RooAbsPdf.h>
 #include <RooAbsDataStore.h>
+#include <RooBatchCompute.h>
 #include <RooChangeTracker.h>
 #include <RooNaNPacker.h>
 #include <RooFit/Evaluator.h>
@@ -40,11 +41,8 @@ namespace TestStatistics {
 
 namespace {
 
-RooAbsL::ClonePdfData clonePdfData(RooAbsPdf &pdf, RooAbsData &data, RooFit::EvalBackend evalBackend)
+RooAbsL::ClonePdfData clonePdfData(RooAbsPdf &pdf, RooAbsData &data)
 {
-   if (evalBackend.value() == RooFit::EvalBackend::Value::Legacy) {
-      return {&pdf, &data};
-   }
    // For the evaluation with the BatchMode, the pdf needs to be "compiled" for
    // a given normalization set.
    return {RooFit::Detail::compileForNormSet(pdf, *data.get()), &data};
@@ -54,27 +52,27 @@ RooAbsL::ClonePdfData clonePdfData(RooAbsPdf &pdf, RooAbsData &data, RooFit::Eva
 
 RooUnbinnedL::RooUnbinnedL(RooAbsPdf *pdf, RooAbsData *data, RooAbsL::Extended extended,
                            RooFit::EvalBackend evalBackend)
-   : RooAbsL(clonePdfData(*pdf, *data, evalBackend), data->numEntries(), 1, extended)
+   : RooAbsL(clonePdfData(*pdf, *data), data->numEntries(), 1, extended)
 {
    std::unique_ptr<RooArgSet> params(pdf->getParameters(data));
    paramTracker_ = std::make_unique<RooChangeTracker>("chtracker", "change tracker", *params, true);
 
-   if (evalBackend.value() != RooFit::EvalBackend::Value::Legacy) {
-      evaluator_ = std::make_unique<RooFit::Evaluator>(*pdf_, evalBackend.value() == RooFit::EvalBackend::Value::Cuda);
-      std::stack<std::vector<double>>{}.swap(_vectorBuffers);
-      auto dataSpans =
-         RooFit::BatchModeDataHelpers::getDataSpans(*data, "", nullptr, /*skipZeroWeights=*/true,
-                                                    /*takeGlobalObservablesFromData=*/false, _vectorBuffers);
-      for (auto const &item : dataSpans) {
-         evaluator_->setInput(item.first->GetName(), item.second, false);
-      }
+   evaluator_ = std::make_unique<RooFit::Evaluator>(*pdf_, evalBackend.value() == RooFit::EvalBackend::Value::Cuda);
+   std::stack<std::vector<double>>{}.swap(_vectorBuffers);
+   // Zero-weight events must not be skipped here: the probabilities from the
+   // evaluator are indexed by the original event indices, aligned with the
+   // weights obtained from RooAbsData::getWeightBatch(). Events with zero
+   // weight are skipped in the summation instead.
+   auto dataSpans = RooFit::BatchModeDataHelpers::getDataSpans(*data, "", nullptr, /*skipZeroWeights=*/false,
+                                                               /*takeGlobalObservablesFromData=*/false, _vectorBuffers);
+   for (auto const &item : dataSpans) {
+      evaluator_->setInput(item.first->GetName(), item.second, false);
    }
 }
 
 RooUnbinnedL::RooUnbinnedL(const RooUnbinnedL &other)
    : RooAbsL(other),
      apply_weight_squared(other.apply_weight_squared),
-     _first(other._first),
      lastSection_(other.lastSection_),
      cachedResult_(other.cachedResult_),
      evaluator_(other.evaluator_)
@@ -101,78 +99,41 @@ namespace {
 
 using ComputeResult = std::pair<ROOT::Math::KahanSum<double>, double>;
 
-// Copy of RooNLLVar::computeScalarFunc.
-ComputeResult computeScalarFunc(const RooAbsPdf *pdfClone, RooAbsData *dataClone, RooArgSet *normSet, bool weightSq,
-                                std::size_t stepSize, std::size_t firstEvent, std::size_t lastEvent,
-                                RooAbsPdf const *offsetPdf = nullptr)
-{
-   ROOT::Math::KahanSum<double> kahanWeight;
-   ROOT::Math::KahanSum<double> kahanProb;
-   RooNaNPacker packedNaN(0.f);
-
-   for (auto i = firstEvent; i < lastEvent; i += stepSize) {
-      dataClone->get(i);
-
-      double weight = dataClone->weight(); // FIXME
-
-      if (0. == weight * weight)
-         continue;
-      if (weightSq)
-         weight = dataClone->weightSquared();
-
-      double logProba = pdfClone->getLogVal(normSet);
-
-      if (offsetPdf) {
-         logProba -= offsetPdf->getLogVal(normSet);
-      }
-
-      const double term = -weight * logProba;
-
-      kahanWeight.Add(weight);
-      kahanProb.Add(term);
-      packedNaN.accumulate(term);
-   }
-
-   if (packedNaN.getPayload() != 0.) {
-      // Some events with evaluation errors. Return "badness" of errors.
-      return {ROOT::Math::KahanSum<double>{packedNaN.getNaNWithPayload()}, kahanWeight.Sum()};
-   }
-
-   return {kahanProb, kahanWeight.Sum()};
-}
-
-// For now, almost exact copy of computeScalarFunc.
+// The probabilities were already evaluated
+// as a batch, and the weights are also retrieved as batches instead of looping
+// over RooAbsData::get(i), which loads every column of the dataset only to
+// then read a single weight. The reduction is done with the same vectorized
+// RooBatchCompute::reduceNLL() that RooNLLVarNew uses in the standard
+// evaluation backend, including its RooNaNPacker-based error propagation.
 ComputeResult computeBatchFunc(std::span<const double> probas, RooAbsData *dataClone, bool weightSq,
-                               std::size_t stepSize, std::size_t firstEvent, std::size_t lastEvent)
+                               std::size_t firstEvent, std::size_t lastEvent, std::vector<double> &unitWeights,
+                               RooBatchCompute::Config const &cfg)
 {
-   ROOT::Math::KahanSum<double> kahanWeight;
-   ROOT::Math::KahanSum<double> kahanProb;
-   RooNaNPacker packedNaN(0.f);
+   const std::size_t nEvents = lastEvent - firstEvent;
+   // Empty spans mean the dataset is unweighted, i.e. all weights are one.
+   std::span<const double> dataWeights = dataClone->getWeightBatch(firstEvent, nEvents, /*sumW2=*/weightSq);
 
-   for (auto i = firstEvent; i < lastEvent; i += stepSize) {
-      dataClone->get(i);
-
-      double weight = dataClone->weight();
-
-      if (0. == weight * weight)
-         continue;
-      if (weightSq)
-         weight = dataClone->weightSquared();
-
-      double logProba = std::log(probas[i]);
-      const double term = -weight * logProba;
-
-      kahanWeight.Add(weight);
-      kahanProb.Add(term);
-      packedNaN.accumulate(term);
+   double sumWeight;
+   const double *weightData = nullptr;
+   std::size_t nWeights = 0;
+   if (dataWeights.empty()) {
+      if (unitWeights.size() < nEvents) {
+         unitWeights.assign(nEvents, 1.0);
+      }
+      weightData = unitWeights.data();
+      nWeights = nEvents;
+      sumWeight = nEvents;
+   } else {
+      weightData = dataWeights.data();
+      nWeights = dataWeights.size();
+      sumWeight = RooBatchCompute::reduceSum(cfg, weightData, nWeights);
    }
+   std::span<const double> weights{weightData, nWeights};
 
-   if (packedNaN.getPayload() != 0.) {
-      // Some events with evaluation errors. Return "badness" of errors.
-      return {ROOT::Math::KahanSum<double>{packedNaN.getNaNWithPayload()}, kahanWeight.Sum()};
-   }
+   std::span<const double> probasInRange{probas.data() + firstEvent, nEvents};
 
-   return {kahanProb, kahanWeight.Sum()};
+   auto out = RooBatchCompute::reduceNLL(cfg, probasInRange, weights, {});
+   return {ROOT::Math::KahanSum<double>{out.nllSum, out.nllSumCarry}, sumWeight};
 }
 
 } // namespace
@@ -199,17 +160,11 @@ RooUnbinnedL::evaluatePartition(Section events, std::size_t /*components_begin*/
        (cachedResult_.Sum() != 0 || cachedResult_.Carry() != 0))
       return cachedResult_;
 
-   if (evaluator_) {
-      // Here, we have a memory allocation that should be avoided when this
-      // code needs to be optimized.
-      std::span<const double> probas = evaluator_->run();
-      std::tie(result, sumWeight) =
-         computeBatchFunc(probas, data_.get(), apply_weight_squared, 1, events.begin(N_events_), events.end(N_events_));
-   } else {
-      data_->store()->recalculateCache(nullptr, events.begin(N_events_), events.end(N_events_), 1, true);
-      std::tie(result, sumWeight) = computeScalarFunc(pdf_.get(), data_.get(), normSet_.get(), apply_weight_squared, 1,
-                                                      events.begin(N_events_), events.end(N_events_));
-   }
+   // Here, we have a memory allocation that should be avoided when this
+   // code needs to be optimized.
+   std::span<const double> probas = evaluator_->run();
+   std::tie(result, sumWeight) = computeBatchFunc(probas, data_.get(), apply_weight_squared, events.begin(N_events_),
+                                                  events.end(N_events_), _unitWeights, RooBatchCompute::Config{});
 
    // include the extended maximum likelihood term, if requested
    if (extended_ && events.begin_fraction == 0) {
@@ -220,13 +175,6 @@ RooUnbinnedL::evaluatePartition(Section events, std::size_t /*components_begin*/
    // number of simultaneous PDFs: -sum(log(p/n)) = -sum(log(p)) + N*log(n)
    if (sim_count_ > 1) {
       result += sumWeight * log(1.0 * sim_count_);
-   }
-
-   // At the end of the first full calculation, wire the caches. This doesn't
-   // need to be done in BatchMode with the RooFit driver.
-   if (_first && !evaluator_) {
-      _first = false;
-      pdf_->wireAllCaches();
    }
 
    if ((RooAbsReal::evalErrorLoggingMode() == RooAbsReal::CollectErrors ||

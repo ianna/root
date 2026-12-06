@@ -28,12 +28,13 @@ class RooConstraintSum : public RooAbsReal {
 public:
 
   RooConstraintSum() {}
-  RooConstraintSum(const char *name, const char *title, const RooArgSet& constraintSet, const RooArgSet& paramSet, bool takeGlobalObservablesFromData=false) ;
+  RooConstraintSum(const char *name, const char *title, const RooArgSet &constraintSet, const RooArgSet &normSet,
+                   bool takeGlobalObservablesFromData = false);
 
   RooConstraintSum(const RooConstraintSum& other, const char* name = nullptr);
-  TObject* clone(const char* newname) const override { return new RooConstraintSum(*this, newname); }
+  TObject* clone(const char* newname=nullptr) const override { return new RooConstraintSum(*this, newname); }
 
-  const RooArgList& list() { return _set1 ; }
+  const RooArgList& list() const { return _set1 ; }
 
   bool setData(RooAbsData const& data, bool cloneData=true);
   /// \copydoc setData(RooAbsData const&, bool)
@@ -42,6 +43,7 @@ public:
   }
 
   void doEval(RooFit::EvalContext &) const override;
+  bool canUseLogarithmOf(RooAbsArg const &, bool) const override { return true; }
 
   std::unique_ptr<RooAbsArg> compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext & ctx) const override;
 

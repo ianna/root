@@ -16,7 +16,6 @@ set(MINUIT2_HEADERS
     ExternalInternalGradientCalculator.h
     FCNAdapter.h
     FCNBase.h
-    FCNGradAdapter.h
     FCNGradientBase.h
     FumiliBuilder.h
     FumiliChi2FCN.h
@@ -30,7 +29,6 @@ set(MINUIT2_HEADERS
     FumiliStandardMaximumLikelihoodFCN.h
     FunctionGradient.h
     FunctionMinimum.h
-    GenericFunction.h
     GradientCalculator.h
     HessianGradientCalculator.h
     InitialGradientCalculator.h
@@ -64,19 +62,18 @@ set(MINUIT2_HEADERS
     MnMinos.h
     MnParabola.h
     MnParabolaFactory.h
-    MnParabolaPoint.h
     MnParameterScan.h
+    MnParameterTransformation.h
     MnPlot.h
+    MnPoint.h
     MnPosDef.h
     MnPrint.h
     MnScan.h
     MnSeedGenerator.h
     MnSimplex.h
     MnStrategy.h
-    MnTiny.h
     MnTraceObject.h
     MnUserCovariance.h
-    MnUserFcn.h
     MnUserParameterState.h
     MnUserParameters.h
     MnUserTransformation.h
@@ -90,9 +87,6 @@ set(MINUIT2_HEADERS
     SimplexMinimizer.h
     SimplexParameters.h
     SimplexSeedGenerator.h
-    SinParameterTransformation.h
-    SqrtLowParameterTransformation.h
-    SqrtUpParameterTransformation.h
     VariableMetricBuilder.h
     VariableMetricEDMEstimator.h
     VariableMetricMinimizer.h
@@ -125,11 +119,12 @@ set(MINUIT2_SOURCES
     MnGlobalCorrelationCoeff.cxx
     MnHesse.cxx
     MnLineSearch.cxx
-    MnMatrix.cxx
     MnMachinePrecision.cxx
+    MnMatrix.cxx
     MnMinos.cxx
     MnParabolaFactory.cxx
     MnParameterScan.cxx
+    MnParameterTransformation.cxx
     MnPlot.cxx
     MnPosDef.cxx
     MnPrint.cxx
@@ -137,9 +132,7 @@ set(MINUIT2_SOURCES
     MnScan.cxx
     MnSeedGenerator.cxx
     MnStrategy.cxx
-    MnTiny.cxx
     MnTraceObject.cxx
-    MnUserFcn.cxx
     MnUserParameterState.cxx
     MnUserParameters.cxx
     MnUserTransformation.cxx
@@ -151,9 +144,6 @@ set(MINUIT2_SOURCES
     SimplexBuilder.cxx
     SimplexParameters.cxx
     SimplexSeedGenerator.cxx
-    SinParameterTransformation.cxx
-    SqrtLowParameterTransformation.cxx
-    SqrtUpParameterTransformation.cxx
     VariableMetricBuilder.cxx
     VariableMetricEDMEstimator.cxx
     mnbins.cxx
@@ -175,10 +165,10 @@ target_include_directories(
     Minuit2
     PUBLIC
     $<BUILD_INTERFACE:${Minuit2_SOURCE_DIR}/inc>
-    $<INSTALL_INTERFACE:include/Minuit2>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/Minuit2>
     )
 
-target_compile_features(Minuit2 PUBLIC cxx_nullptr cxx_nonstatic_member_init)
+target_compile_features(Minuit2 PUBLIC cxx_std_17)
 set_target_properties(Minuit2 PROPERTIES CXX_EXTENSIONS OFF)
 
 target_link_libraries(Minuit2 PUBLIC Minuit2Math Minuit2Common)
@@ -189,4 +179,4 @@ install(TARGETS Minuit2
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         )
 
-install(FILES ${MINUIT2_HEADERS} DESTINATION include/Minuit2/Minuit2)
+install(FILES ${MINUIT2_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/Minuit2/Minuit2)

@@ -262,54 +262,6 @@ ULong64_t THnSparseCoordCompression::SetBufferFromCoord(const Int_t* coord_in,
    return GetHashFromBuffer(buf_out);
 }
 
-/*
-////////////////////////////////////////////////////////////////////////////////
-/// Calculate hash from bin indexes.
-
-ULong64_t THnSparseCoordCompression::GetHashFromCoords(const Int_t* coord) const
-{
-   // Bins are addressed in two different modes, depending
-   // on whether the compact bin index fits into a Long64_t or not.
-   // If it does, we can use it as a "perfect hash" for the TExMap.
-   // If not we build a hash from the compact bin index, and use that
-   // as the TExMap's hash.
-
-   if (fCoordBufferSize <= 8) {
-      // fits into a Long64_t
-      ULong64_t hash1 = 0;
-      for (Int_t i = 0; i < fNdimensions; ++i) {
-         hash1 += coord[i] << fBitOffsets[i];
-      }
-      return hash1;
-   }
-
-   // else: doesn't fit into a Long64_t:
-   memset(coord, 0, fCoordBufferSize);
-   for (Int_t i = 0; i < fNdimensions; ++i) {
-      const Int_t offset = fBitOffsets[i] / 8;
-      const Int_t shift = fBitOffsets[i] % 8;
-      ULong64_t val = coord[i];
-
-      Char_t* pbuf = fCoordBuffer + offset;
-      *pbuf += 0xff & (val << shift);
-      val = val >> (8 - shift);
-      while (val) {
-         ++pbuf;
-         *pbuf += 0xff & val;
-         val = val >> 8;
-      }
-   }
-
-   ULong64_t hash = 5381;
-   Char_t* str = fCoordBuffer;
-   while (str - fCoordBuffer < fCoordBufferSize) {
-      hash *= 5;
-      hash += *(str++);
-   }
-   return hash;
-}
-*/
-
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Calculate hash from compact bin index.
@@ -418,7 +370,6 @@ of the chunks holds an array of THnSparseCompactBinCoord and the content
 THnSparse) and passed in at construction time.
 */
 
-ClassImp(THnSparseArrayChunk);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// (Default) initialize a chunk. Takes ownership of cont (~THnSparseArrayChunk deletes it),
@@ -536,14 +487,14 @@ be retrieved by THnSparse::GetBinContent(linidx, (Int_t*)coord).
 After the call, coord will contain the bin coordinate of each axis for the bin
 with linear index linidx. A possible call would be
 
-   std::cout << hs.GetBinContent(0, coord);
-   std::cout <<" is the content of bin [x = " << coord[0] "
-        << " | y = " << coord[1] << "]" << std::endl;
+    std::cout << hs.GetBinContent(0, coord);
+    std::cout <<" is the content of bin [x = " << coord[0] "
+         << " | y = " << coord[1] << "]" << std::endl;
 
 ## Efficiency
 TH1 and TH2 are generally faster than THnSparse for one and two dimensional
 distributions. THnSparse becomes competitive for a sparsely filled TH3
-with large numbers of bins per dimension. The tutorial sparsehist.C
+with large numbers of bins per dimension. The tutorial \ref hist103_THnSparse_hist.C
 shows the turning point. On a AMD64 with 8GB memory, THnSparse "wins"
 starting with a TH3 with 30 bins per dimension. Using a THnSparse for a
 one-dimensional histogram is only reasonable if it has a huge number of bins.
@@ -581,7 +532,6 @@ retrieve the matching bin.
 */
 
 
-ClassImp(THnSparse);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Construct an empty THnSparse.
@@ -632,6 +582,44 @@ THnBase(name, title, axes),
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Construct a THnSparse with dim dimensions and unequal binning.
+/// nbins and std::vector xbins are used to describe bin edges for each dimension.
+/// chunksize represents the size of the chunks.
+
+THnSparse::THnSparse(const char *name, const char *title, Int_t dim, const Int_t *nbins,
+                     const std::vector<std::vector<double>> &xbins, Int_t chunksize)
+   : THnBase(name, title, dim, nbins, xbins), fChunkSize(chunksize), fFilledBins(0), fCompactCoord(nullptr)
+{
+   fCompactCoord = new THnSparseCompactBinCoord(dim, nbins);
+   fBinContent.SetOwner();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Construct a THnSparse as a copy of "other"
+
+THnSparse::THnSparse(const THnSparse &other)
+   : THnBase(other),
+     fChunkSize(other.fChunkSize),
+     fFilledBins(other.fFilledBins),
+     fBins(other.fBins),
+     fBinsContinued(other.fBinsContinued),
+     fCompactCoord(nullptr)
+{
+
+   TObjArray *copiedContent = (TObjArray *)other.fBinContent.Clone();
+   fBinContent = *copiedContent;
+   copiedContent->SetOwner(kFALSE);
+   delete copiedContent;
+   fBinContent.SetOwner(kTRUE);
+
+   Int_t dim = other.GetNdimensions();
+   std::vector<Int_t> nbins(dim);
+   for (Int_t i = 0; i < dim; i++)
+      nbins[i] = other.GetAxis(i)->GetNbins();
+
+   fCompactCoord = new THnSparseCompactBinCoord(dim, nbins.data());
+}
+
 /// Destruct a THnSparse
 
 THnSparse::~THnSparse() {

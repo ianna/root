@@ -30,7 +30,7 @@ public:
   inline RooResolutionModel() = default;
   RooResolutionModel(const char *name, const char *title, RooAbsRealLValue& x) ;
   RooResolutionModel(const RooResolutionModel& other, const char* name=nullptr);
-  TObject* clone(const char* newname) const override = 0;
+  TObject* clone(const char* newname=nullptr) const override = 0;
   ~RooResolutionModel() override;
 
   virtual RooAbsGenContext* modelGenContext(const RooAbsAnaConvPdf&, const RooArgSet&,
@@ -74,9 +74,9 @@ protected:
 
   friend class RooAbsAnaConvPdf ;
 
-  Int_t _basisCode ;         ///< Identifier code for selected basis function
+  Int_t _basisCode = 0;               ///< Identifier code for selected basis function
   RooFormulaVar* _basis = nullptr;    ///< Basis function convolved with this resolution model
-  bool _ownBasis ;         ///< Flag indicating ownership of _basis
+  bool _ownBasis = false;             ///< Flag indicating ownership of _basis
 
   ClassDefOverride(RooResolutionModel, 2) // Abstract Resolution Model
 };

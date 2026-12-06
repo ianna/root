@@ -77,7 +77,6 @@ integration package TFoam included in the analysis package ROOT.
 
 REGISTER_METHOD(PDEFoam)
 
-ClassImp(TMVA::MethodPDEFoam);
 
 ////////////////////////////////////////////////////////////////////////////////
 /// init PDEFoam objects
@@ -469,7 +468,6 @@ void TMVA::MethodPDEFoam::Train( void )
       if(fFoam.at(i))
          fFoam.at(i)->DeleteBinarySearchTree();
    }
-   ExitFromTraining();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

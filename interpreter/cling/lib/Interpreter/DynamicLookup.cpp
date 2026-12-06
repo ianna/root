@@ -45,8 +45,7 @@ namespace {
                       Sema* S) :
       m_Policy(Policy), m_Addresses(Addresses), m_Sema(S) {}
 
-    virtual ~StmtPrinterHelper() {}
-
+    ~StmtPrinterHelper() override {}
 
     // Handle only DeclRefExprs since they are local and the call wrapper
     // won't "see" them. Consequently we don't need to handle:
@@ -59,8 +58,8 @@ namespace {
         // Exclude the artificially dependent DeclRefExprs, created by the
         // Lookup
         if (!Node->isTypeDependent()) {
-          if (NestedNameSpecifier* Qualifier = Node->getQualifier())
-            Qualifier->print(OS, m_Policy);
+          if (NestedNameSpecifier Qualifier = Node->getQualifier())
+            Qualifier.print(OS, m_Policy);
           m_Addresses.push_back(Node);
 
           OS << "((";
@@ -174,7 +173,7 @@ namespace cling {
     DeclarationName Name = &m_Context->Idents.get("EvaluateT");
 
     LookupResult R(*m_Sema, Name, SourceLocation(), Sema::LookupOrdinaryName,
-                     Sema::ForVisibleRedeclaration);
+                   RedeclarationKind::ForVisibleRedeclaration);
     assert(NSD && "There must be a valid namespace.");
     m_Sema->LookupQualifiedName(R, NSD);
     // We have specialized EvaluateT but we don't care because the templated
@@ -257,15 +256,6 @@ namespace cling {
         m_CurDeclContext = FD;
         ASTNodeInfo NewBody = Visit(D->getBody());
         if (NewBody.hasErrorOccurred()) {
-          // Report unsupported feature.
-          DiagnosticsEngine& Diags = m_Sema->getDiagnostics();
-          unsigned diagID
-          = Diags.getCustomDiagID(DiagnosticsEngine::Error,
-                                  "Syntax error");
-          Diags.Report(NewBody.getAsSingleNode()->getBeginLoc(), diagID);
-          D->dump();
-          if (NewBody.hasSingleNode())
-            NewBody.getAs<Expr>()->dump();
           return Result(nullptr, false); // Signal a fatal error.
         }
         FD->setBody(NewBody.getAsSingleNode());
@@ -413,7 +403,16 @@ namespace cling {
           continue;
 
         QualType CuredDeclTy = CuredDecl->getType();
+
+        // Handle cases where we have `auto p = expression;` where `expression`
+        // is unknown.
         if (isa<AutoType>(CuredDeclTy)) {
+          DiagnosticsEngine& Diags = m_Sema->getDiagnostics();
+          unsigned DiagID = Diags.getCustomDiagID(
+              DiagnosticsEngine::Error,
+              "cannot deduce 'auto' from unknown expression");
+
+          auto Builder = Diags.Report(InitExpr->getBeginLoc(), DiagID);
           ASTNodeInfo result(Node, false);
           result.setErrorOccurred();
           return result;
@@ -457,7 +456,7 @@ namespace cling {
         // Build Arg0 DynamicExprInfo
         Inits.push_back(BuildDynamicExprInfo(InitExpr));
         // Build Arg1 DeclContext* DC
-        QualType DCTy = m_Context->getTypeDeclType(m_DeclContextDecl);
+        QualType DCTy = m_Context->getCanonicalTagType(m_DeclContextDecl);
         Inits.push_back(utils::Synthesize::CStyleCastPtrExpr(m_Sema, DCTy,
                                                      (uintptr_t)m_CurDeclContext)
                         );
@@ -465,6 +464,7 @@ namespace cling {
         // Get the type of the type without specifiers
         PrintingPolicy Policy(m_Context->getLangOpts());
         Policy.SuppressTagKeyword = 1;
+        Policy.SuppressTagKeywordInAnonNames = 1; // Skip printing tags for anonymous entities
         std::string Res;
         CuredDeclTy.getAsStringInternal(Res, Policy);
         Inits.push_back(ConstructConstCharPtrExpr(Res.c_str()));
@@ -478,7 +478,7 @@ namespace cling {
         Inits.push_back(gClingDRE);
 
         // 2.3 Create a variable from LifetimeHandler.
-        QualType HandlerTy = m_Context->getTypeDeclType(m_LifetimeHandlerDecl);
+        QualType HandlerTy = m_Context->getCanonicalTagType(m_LifetimeHandlerDecl);
         TypeSourceInfo* TSI = m_Context->getTrivialTypeSourceInfo(HandlerTy,
                                                                   m_NoSLoc);
         VarDecl* HandlerInstance = VarDecl::Create(*m_Context,
@@ -587,6 +587,11 @@ namespace cling {
       Expr* Replacement = ContentTransform.getAs<Expr>();
       return ASTNodeInfo(Replacement, ContentTransform.isForReplacement());
     }
+    // Report unsupported feature.
+    DiagnosticsEngine& Diags = m_Sema->getDiagnostics();
+    unsigned diagID =
+        Diags.getCustomDiagID(DiagnosticsEngine::Error, "Syntax error");
+    Diags.Report(Node->getBeginLoc(), diagID);
     ContentTransform.setErrorOccurred();
     return ContentTransform;
   }
@@ -679,7 +684,7 @@ namespace cling {
     CallArgs.push_back(Arg0);
 
     // Build Arg1
-    QualType DCTy = m_Context->getTypeDeclType(m_DeclContextDecl);
+    QualType DCTy = m_Context->getCanonicalTagType(m_DeclContextDecl);
     Expr* Arg1 = utils::Synthesize::CStyleCastPtrExpr(m_Sema, DCTy,
                                                     (uintptr_t)m_CurDeclContext);
     CallArgs.push_back(Arg1);
@@ -783,7 +788,7 @@ namespace cling {
     CtorArgs.push_back(VPReq);
 
     // 4. Call the constructor
-    QualType ExprInfoTy = m_Context->getTypeDeclType(m_DynamicExprInfoDecl);
+    QualType ExprInfoTy = m_Context->getCanonicalTagType(m_DynamicExprInfoDecl);
     ExprResult Initializer = m_Sema->ActOnParenListExpr(m_NoSLoc, m_NoELoc,
                                                         CtorArgs);
     TypeSourceInfo* TrivialTSI
@@ -847,9 +852,7 @@ namespace cling {
     Sema::InstantiatingTemplate Inst(*m_Sema, m_NoSLoc, m_EvalDecl);
     // Before instantiation we need the canonical type
     TemplateArgument Arg(InstTy.getCanonicalType());
-    TemplateArgumentList TemplateArgs(TemplateArgumentList::OnStack, Arg);
-    MultiLevelTemplateArgumentList MLTAL(m_EvalDecl, TemplateArgs.asArray(),
-                                         /*Final=*/false);
+    MultiLevelTemplateArgumentList MLTAL(m_EvalDecl, Arg, /*Final=*/false);
 
     // Substitute the declaration of the templated function, with the
     // specified template argument

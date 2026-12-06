@@ -65,9 +65,22 @@ struct RInferredType {
 namespace Internal {
 namespace RDF {
 
+/// Warn once about experimental filling of RHist.
+void WarnHist();
+/// Warn once about experimental filling of RProfile.
+void WarnProfile();
+
 using namespace ROOT::TypeTraits;
 using namespace ROOT::Detail::RDF;
 using namespace ROOT::RDF;
+
+/// Obtain or set the number of threads that will share a clone of a thread-safe 3D histogram.
+/// Setting it to N will make N threads share a clone, setting it to 0 or 1 will use one clone
+/// per thread.
+/// Setting it to higher numbers reduces the RDF memory consumption, but might create contention
+/// on TH3Ds. When the RDF computation graph consists mostly of filling TH3Ds, lower values are better.
+/// \return A reference to the current divider.
+unsigned int &NThreadPerTH3();
 
 /// Check for container traits.
 ///
@@ -136,6 +149,7 @@ std::string
 ColumnName2ColumnTypeName(const std::string &colName, TTree *, RDataSource *, RDefineBase *, bool vector2RVec = true);
 
 char TypeName2ROOTTypeName(const std::string &b);
+char TypeID2ROOTTypeName(const std::type_info &tid);
 
 unsigned int GetNSlots();
 
@@ -207,22 +221,12 @@ bool IsInternalColumn(std::string_view colName);
 /// Get optimal column width for printing a table given the names and the desired minimal space between columns
 unsigned int GetColumnWidth(const std::vector<std::string>& names, const unsigned int minColumnSpace = 8u);
 
-// We could just check `#ifdef __cpp_lib_hardware_interference_size`, but at least on Mac 11
-// libc++ defines that macro but is missing the actual feature, so we use an ad-hoc ROOT macro instead.
-// See the relevant entry in cmake/modules/RootConfiguration.cmake for more info.
-#ifdef R__HAS_HARDWARE_INTERFERENCE_SIZE
-   // C++17 feature (so we can use inline variables)
-   inline constexpr std::size_t kCacheLineSize = std::hardware_destructive_interference_size;
-#else
-   // safe bet: assume the typical 64 bytes
-   static constexpr std::size_t kCacheLineSize = 64;
-#endif
-
 /// Stepping through CacheLineStep<T> values in a vector<T> brings you to a new cache line.
 /// Useful to avoid false sharing.
 template <typename T>
 constexpr std::size_t CacheLineStep() {
-   return (kCacheLineSize + sizeof(T) - 1) / sizeof(T);
+   constexpr std::size_t cacheLineSize = R__HARDWARE_INTERFERENCE_SIZE;
+   return (cacheLineSize + sizeof(T) - 1) / sizeof(T);
 }
 
 void CheckReaderTypeMatches(const std::type_info &colType, const std::type_info &requestedType,
@@ -246,21 +250,6 @@ decltype(auto) GetNthElement(Ts &&...args)
    auto tuple = std::forward_as_tuple(args...);
    return std::get<N>(tuple);
 }
-
-#if __cplusplus >= 201703L
-template <class... Ts>
-using Disjunction = std::disjunction<Ts...>;
-#else
-template <class...>
-struct Disjunction : std::false_type {
-};
-template <class B1>
-struct Disjunction<B1> : B1 {
-};
-template <class B1, class... Bn>
-struct Disjunction<B1, Bn...> : std::conditional_t<bool(B1::value), B1, Disjunction<Bn...>> {
-};
-#endif
 
 bool IsStrInVec(const std::string &str, const std::vector<std::string> &vec);
 
@@ -336,6 +325,13 @@ auto MakeAliasedSharedPtr(T *rawPtr)
  * be created when we use the FromSpec factory function.
  */
 ROOT::RDF::Experimental::RDatasetSpec RetrieveSpecFromJson(const std::string &jsonFile);
+
+/**
+ * Tag to let data sources use the native data type when creating a column reader.
+ *
+ * See usage of this in RNTupleDS
+ */
+struct UseNativeDataType {};
 
 } // end NS RDF
 } // end NS Internal

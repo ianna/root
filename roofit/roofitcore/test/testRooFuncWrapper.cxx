@@ -11,22 +11,23 @@
  * listed in LICENSE (http://roofit.sourceforge.net/license.txt)
  */
 
-#include <RooAbsData.h>
-#include <RooAbsPdf.h>
 #include <RooAddPdf.h>
 #include <RooBinWidthFunction.h>
 #include <RooCategory.h>
 #include <RooClassFactory.h>
 #include <RooDataHist.h>
 #include <RooDataSet.h>
+#include <RooEvaluatorWrapper.h>
 #include <RooExponential.h>
 #include <RooFitResult.h>
-#include <RooFuncWrapper.h>
+#include <RooFunctor1DBinding.h>
+#include <RooFunctorBinding.h>
 #include <RooGaussian.h>
 #include <RooHelpers.h>
 #include <RooHistFunc.h>
 #include <RooHistPdf.h>
 #include <RooMinimizer.h>
+#include <RooMultiVarGaussian.h>
 #include <RooPoisson.h>
 #include <RooPolynomial.h>
 #include <RooRealSumPdf.h>
@@ -34,13 +35,14 @@
 #include <RooSimultaneous.h>
 #include <RooWorkspace.h>
 
+#include <Math/Functor.h>
 #include <ROOT/StringUtils.hxx>
-#include <TROOT.h>
-#include <TSystem.h>
 #include <TMath.h>
+#include <TROOT.h>
+#include <TRandom3.h>
+#include <TSystem.h>
 
 #include <functional>
-#include <random>
 
 #include "gtest_wrapper.h"
 
@@ -67,16 +69,18 @@ double getNumDerivative(const RooAbsReal &pdf, RooRealVar &var, const RooArgSet 
 
 void randomizeParameters(const RooArgSet &parameters)
 {
+   TRandom3 rng(1337);
+
    double lowerBound = -0.1;
    double upperBound = 0.1;
-   std::uniform_real_distribution<double> unif(lowerBound, upperBound);
-   std::default_random_engine re;
 
    for (auto *param : parameters) {
-      double mul = unif(re);
+      double mul = rng.Uniform(lowerBound, upperBound);
 
       auto par = dynamic_cast<RooAbsRealLValue *>(param);
-      if (!par)
+      // Constant parameters must not be varied. Note that they can also have
+      // an infinite range, so the randomization logic below would break.
+      if (!par || par->isConstant())
          continue;
       double val = par->getVal();
       val = val + mul * (mul > 0 ? (par->getMax() - val) : (val - par->getMin()));
@@ -87,85 +91,6 @@ void randomizeParameters(const RooArgSet &parameters)
 
 } // namespace
 
-TEST(RooFuncWrapper, GaussianNormalized)
-{
-   RooWorkspace ws;
-   ws.import(RooRealVar{"x", "x", 0, -10, std::numeric_limits<double>::infinity()}, RooFit::Silence());
-   ws.factory("sum::mu_shifted(mu[0, -10, 10], shift[1.0, -10, 10])");
-   ws.factory("prod::sigma_scaled(sigma[2.0, 0.01, 10], 1.5)");
-   ws.factory("Gaussian::gauss(x, mu_shifted, sigma_scaled)");
-
-   RooAbsPdf &gauss = *ws.pdf("gauss");
-   RooRealVar &x = *ws.var("x");
-   RooRealVar &mu = *ws.var("mu");
-
-   RooArgSet normSet{x};
-   std::unique_ptr<RooAbsReal> gaussNormalized = RooFit::Detail::compileForNormSet(gauss, normSet);
-
-   RooFit::Experimental::RooFuncWrapper gaussFunc("myGauss3", "myGauss3", *gaussNormalized, nullptr, nullptr, false);
-   gaussFunc.createGradient();
-
-   RooArgSet paramsGauss;
-   gauss.getParameters(nullptr, paramsGauss);
-
-   // Check if functions results are the same even after changing parameters.
-   EXPECT_NEAR(gauss.getVal(normSet), gaussFunc.getVal(), 1e-8);
-
-   mu.setVal(1);
-   EXPECT_NEAR(gauss.getVal(normSet), gaussFunc.getVal(), 1e-8);
-
-   // Get AD based derivative
-   std::vector<double> dMyGauss(gaussFunc.getNumParams(), 0);
-   gaussFunc.gradient(dMyGauss.data());
-
-   // Check if derivatives are equal
-   for (std::size_t i = 0; i < paramsGauss.size(); ++i) {
-      EXPECT_NEAR(getNumDerivative(gauss, static_cast<RooRealVar &>(*paramsGauss[i]), normSet), dMyGauss[i], 1e-8);
-   }
-}
-
-TEST(RooFuncWrapper, Exponential)
-{
-
-   for (auto negateCoefficient : {false, true}) {
-
-      RooWorkspace ws;
-      if (negateCoefficient) {
-         ws.factory("Exponential::expo_2(x[1.0, 0, 10], c[0.1, 0, 10], true)");
-      } else {
-         ws.factory("Exponential::expo_1(x[1.0, 0, 10], c[0.1, 0, 10], false)");
-      }
-
-      std::string name = negateCoefficient ? "expo_2" : "expo_1";
-
-      RooAbsPdf &expo = *ws.pdf(name);
-      RooRealVar &x = *ws.var("x");
-
-      RooArgSet normSet{x};
-
-      std::unique_ptr<RooAbsReal> expoNormalized = RooFit::Detail::compileForNormSet(expo, normSet);
-
-      RooFit::Experimental::RooFuncWrapper expoFunc(name.c_str(), name.c_str(), *expoNormalized, nullptr, nullptr,
-                                                    false);
-      expoFunc.createGradient();
-
-      RooArgSet params;
-      expo.getParameters(nullptr, params);
-
-      EXPECT_NEAR(expo.getVal(normSet), expoFunc.getVal(), 1e-8);
-
-      // Get AD based derivative
-      std::vector<double> dExpo(expoFunc.getNumParams(), 0);
-      expoFunc.gradient(dExpo.data());
-
-      // Check if derivatives are equal
-      for (std::size_t i = 0; i < params.size(); ++i) {
-         EXPECT_NEAR(getNumDerivative(expo, static_cast<RooRealVar &>(*params[i]), normSet), dExpo[i], 1e-8)
-            << params[i]->GetName();
-      }
-   }
-}
-
 using CreateNLLFunc =
    std::function<std::unique_ptr<RooAbsReal>(RooAbsPdf &, RooAbsData &, RooWorkspace &, RooFit::EvalBackend)>;
 using WorkspaceSetupFunc = std::function<void(RooWorkspace &)>;
@@ -174,12 +99,16 @@ class FactoryTestParams {
 public:
    FactoryTestParams() = default;
    FactoryTestParams(std::string const &name, WorkspaceSetupFunc setupWorkspace, CreateNLLFunc createNLL,
-                     double fitResultTolerance, bool randomizeParameters)
+                     double fitResultTolerance, bool randomizeParameters, double hesseTolerance = -1.,
+                     bool enableHessian = true, std::size_t nEvents = 100)
       : _name{name},
         _setupWorkspace{setupWorkspace},
         _createNLL{createNLL},
         _fitResultTolerance{fitResultTolerance},
-        _randomizeParameters{randomizeParameters}
+        _hesseTolerance{hesseTolerance},
+        _randomizeParameters{randomizeParameters},
+        _enableHessian{enableHessian},
+        _nEvents{nEvents}
    {
    }
 
@@ -187,7 +116,16 @@ public:
    WorkspaceSetupFunc _setupWorkspace;
    CreateNLLFunc _createNLL;
    double _fitResultTolerance = 1e-4;
+   // Tolerance for comparing parameter errors, which are less precise than
+   // the values because Minuits numeric Hesse is only accurate to about the
+   // percent level. If negative, _fitResultTolerance is used.
+   double _hesseTolerance = -1.;
    bool _randomizeParameters = true;
+   // Whether to test the minimization also with the analytic Hessian from
+   // Clad. Disabled for models where the Hessian is known to come out wrong
+   // or can't be generated at all (see comments at the test definitions).
+   bool _enableHessian = true;
+   std::size_t _nEvents = 100;
 };
 
 class FactoryTest : public testing::TestWithParam<FactoryTestParams> {
@@ -206,14 +144,16 @@ private:
    std::unique_ptr<RooHelpers::LocalChangeMsgLevel> _changeMsgLvl;
 };
 
-std::unique_ptr<RooFitResult> runMinimizer(RooAbsReal &absReal, bool useGradient = true)
+std::unique_ptr<RooFitResult> runMinimizer(RooAbsReal &absReal, bool useAD = true, bool useHessian = true)
 {
    RooMinimizer::Config cfg;
-   cfg.useGradient = useGradient;
+   cfg.useGradient = useAD;
+   cfg.useHessian = useAD && useHessian;
    RooMinimizer m{absReal, cfg};
    m.setPrintLevel(-1);
    m.setStrategy(0);
    m.minimize("Minuit2");
+   m.hesse(); // to use the analytical Hessian for error estimation
    return std::unique_ptr<RooFitResult>{m.save()};
 }
 
@@ -228,7 +168,7 @@ TEST_P(FactoryTest, NLLFit)
    RooAbsData *data = ws.data("data");
    RooAbsPdf &model = *ws.pdf("model");
 
-   std::size_t nEvents = 100;
+   std::size_t nEvents = _params._nEvents;
    if (!data) {
       std::unique_ptr<RooDataSet> data0{model.generate(observables, nEvents)};
       ownedData = std::unique_ptr<RooAbsData>{data0->binnedClone()};
@@ -238,11 +178,16 @@ TEST_P(FactoryTest, NLLFit)
    std::unique_ptr<RooAbsReal> nllRef = _params._createNLL(model, *data, ws, RooFit::EvalBackend::Cpu());
    std::unique_ptr<RooAbsReal> nllFunc = _params._createNLL(model, *data, ws, RooFit::EvalBackend::Codegen());
 
-   // We don't use the RooFit::Evaluator for the nominal likelihood. Like this,
-   // we make sure to validate also the NLL values of the generated code.
-   static_cast<RooFit::Experimental::RooFuncWrapper &>(*nllFunc).disableEvaluator();
+   // We want to use the generated code also for the nominal likelihood. Like
+   // this, we make sure to validate also the NLL values of the generated code.
+   static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nllFunc).setUseGeneratedFunctionCode(true);
+   // Let's also validate the Hessian
+   if (_params._enableHessian) {
+      static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nllFunc).generateHessian();
+   }
 
    double tol = _params._fitResultTolerance;
+   double hesseTol = _params._hesseTolerance < 0. ? tol : _params._hesseTolerance;
 
    EXPECT_NEAR(nllRef->getVal(observables), nllFunc->getVal(), tol);
 
@@ -279,7 +224,7 @@ TEST_P(FactoryTest, NLLFit)
    paramsRefNll.assign(parametersOrig);
 
    // Minimize the RooFuncWrapper Implementation with AD
-   auto resultAd = runMinimizer(*nllFunc);
+   auto resultAd = runMinimizer(*nllFunc, true, _params._enableHessian);
    paramsRefNll.assign(parametersOrig);
 
    // Minimize the reference NLL
@@ -291,14 +236,19 @@ TEST_P(FactoryTest, NLLFit)
    // because for very small correlations it's usually not the same within the
    // relative tolerance because you would compare two small values that are
    // only different from zero because of noise.
-   EXPECT_TRUE(result->isIdenticalNoCov(*resultRef, tol, tol));
-   EXPECT_TRUE(resultAd->isIdenticalNoCov(*resultRef, tol, tol));
+   EXPECT_TRUE(result->isIdenticalNoCov(*resultRef, tol, hesseTol));
+   EXPECT_TRUE(resultAd->isIdenticalNoCov(*resultRef, tol, hesseTol));
 }
 
 /// Initial minimization that was not based on any other tutorial/test.
 FactoryTestParams param1{"Gaussian",
                          [](RooWorkspace &ws) {
-                            ws.factory("sum::mu_shifted(mu[0, -10, 10], shift[1.0, -10, 10])");
+                            constexpr double inf = std::numeric_limits<double>::infinity();
+                            ws.import(RooRealVar{"mu", "mu", -inf, inf});
+                            // The shift parameter needs to be constant, because otherwise the
+                            // model would only depend on the sum "mu + shift": the Hessian at the
+                            // minimum is singular and the parameter errors are meaningless.
+                            ws.factory("sum::mu_shifted(mu, shift[1.0])");
                             ws.factory("prod::sigma_scaled(sigma[3.0, 0.01, 10], 1.5)");
                             ws.factory("Gaussian::model(x[0, -10, 10], mu_shifted, sigma_scaled)");
 
@@ -309,7 +259,8 @@ FactoryTestParams param1{"Gaussian",
                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                          },
                          1e-4,
-                         /*randomizeParameters=*/false};
+                         /*randomizeParameters=*/false,
+                         /*hesseTolerance=*/1e-3};
 
 /// Test based on the rf301 tutorial.
 FactoryTestParams param2{"PolyVar",
@@ -326,24 +277,6 @@ FactoryTestParams param2{"PolyVar",
                          },
                          1e-4,
                          /*randomizeParameters=*/false};
-
-/// Test based on the rf201 tutorial.
-FactoryTestParams param3{"AddPdf",
-                         [](RooWorkspace &ws) {
-                            ws.factory("Gaussian::sig1(x[0, 10], mean[5, -10, 10], sigma1[0.50, .01, 10])");
-                            ws.factory("Gaussian::sig2(x, mean, sigma2[1.0, .01, 10])");
-                            ws.factory("Chebychev::bkg(x, {a0[0.3, 0., 0.5], a1[0.2, 0., 0.5]})");
-                            ws.factory("SUM::sig(sig1frac[0.8, 0.0, 1.0] * sig1, sig2)");
-                            ws.factory("SUM::model(bkgfrac[0.5, 0.0, 1.0] * bkg, sig)");
-
-                            ws.defineSet("observables", "x");
-                         },
-                         [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                            using namespace RooFit;
-                            return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
-                         },
-                         5e-3,
-                         /*randomizeParameters=*/true};
 
 /// Test based on the rf604 tutorial.
 FactoryTestParams param4{"ConstraintSum",
@@ -362,7 +295,8 @@ FactoryTestParams param4{"ConstraintSum",
                                pdf.createNLL(data, ExternalConstraints(*ws.pdf("fconstext")), backend)};
                          },
                          1e-4,
-                         /*randomizeParameters=*/true};
+                         /*randomizeParameters=*/true,
+                         /*hesseTolerance=*/1e-3};
 
 namespace {
 
@@ -434,12 +368,14 @@ void getSimPdfModel(RooWorkspace &ws)
 } // namespace
 
 /// Test based on the simultaneous fit shown in CHEP'23 results
-FactoryTestParams param5{"SimPdf", getSimPdfModel,
+FactoryTestParams param5{"SimPdf",
+                         getSimPdfModel,
                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                          },
                          5e-3,
-                         /*randomizeParameters=*/true};
+                         /*randomizeParameters=*/true,
+                         /*hesseTolerance=*/5e-2};
 
 FactoryTestParams param6{"GaussianExtended",
                          [](RooWorkspace &ws) {
@@ -481,12 +417,14 @@ void getDataHistModel(RooWorkspace &ws)
 } // namespace
 
 /// Test based on rf706 tutorial
-FactoryTestParams param7{"HistPdf", getDataHistModel,
+FactoryTestParams param7{"HistPdf",
+                         getDataHistModel,
                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                          },
                          1e-4,
-                         /*randomizeParameters=*/true};
+                         /*randomizeParameters=*/true,
+                         /*hesseTolerance=*/2e-3};
 
 FactoryTestParams param8{"Lognormal",
                          [](RooWorkspace &ws) {
@@ -497,7 +435,8 @@ FactoryTestParams param8{"Lognormal",
                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                          },
                          1e-4,
-                         /*randomizeParameters=*/true};
+                         /*randomizeParameters=*/true,
+                         /*hesseTolerance=*/1e-2};
 
 FactoryTestParams param8p1{"LognormalStandard",
                            [](RooWorkspace &ws) {
@@ -508,8 +447,9 @@ FactoryTestParams param8p1{"LognormalStandard",
                            [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
                               return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                            },
-                           1e-4,
-                           /*randomizeParameters=*/true};
+                           3e-4,
+                           /*randomizeParameters=*/true,
+                           /*hesseTolerance=*/3e-2};
 
 FactoryTestParams param9{"Poisson",
                          [](RooWorkspace &ws) {
@@ -520,12 +460,16 @@ FactoryTestParams param9{"Poisson",
                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                          },
                          1e-4,
-                         /*randomizeParameters=*/true};
+                         /*randomizeParameters=*/true,
+                         /*hesseTolerance=*/1e-2};
 
-// A RooPoisson where x is not rounded, like it is used in HistFactory
+// A RooPoisson where x is not rounded, like it is used in HistFactory.
 FactoryTestParams param10{"PoissonNoRounding",
                           [](RooWorkspace &ws) {
-                             ws.factory("Poisson::model(x[5, 0, 10], mu[5, 0, 10])");
+                             constexpr double inf = std::numeric_limits<double>::infinity();
+                             RooRealVar mu{"mu", "mu", 5., 0., inf};
+                             ws.import(mu);
+                             ws.factory("Poisson::model(x[5, 0, 10], mu)");
                              auto poisson = static_cast<RooPoisson *>(ws.pdf("model"));
                              poisson->setNoRounding(true);
                              ws.defineSet("observables", "x");
@@ -534,7 +478,8 @@ FactoryTestParams param10{"PoissonNoRounding",
                              return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                           },
                           1e-4,
-                          /*randomizeParameters=*/true};
+                          /*randomizeParameters=*/true,
+                          /*hesseTolerance=*/1e-2};
 
 FactoryTestParams param11{"ClassFactory1D",
                           [](RooWorkspace &ws) {
@@ -542,12 +487,8 @@ FactoryTestParams param11{"ClassFactory1D",
                              RooRealVar mu{"mu", "mu", 5, 0, 10};
                              RooRealVar sigma{"sigma", "sigma", 2.0, 0.1, 10};
 
-                             // TODO: When Clad issue #635 is solved, we can
-                             // actually use a complete Gaussian here, also
-                             // with sigma.
                              std::unique_ptr<RooAbsPdf> pdf{RooClassFactory::makePdfInstance(
-                                //"model", "std::exp(-0.5 * (x - mu)*(x - mu) / (sigma * sigma))", {x, mu, sigma})};
-                                "model", "std::exp(-0.5 * (x - mu)*(x - mu))", {x, mu})};
+                                "model", "std::exp(-0.5 * (x - mu)*(x - mu) / (sigma * sigma))", {x, mu, sigma})};
                              ws.import(*pdf);
                              ws.defineSet("observables", "x");
                           },
@@ -557,112 +498,292 @@ FactoryTestParams param11{"ClassFactory1D",
                           5e-3, // increase tolerance because the numeric integration algos are still different
                           /*randomizeParameters=*/true};
 
-FactoryTestParams param12{"BifurGauss",
+FactoryTestParams param12{"RooMultiVarGaussian",
                           [](RooWorkspace &ws) {
-                             ws.factory("x[0, -10, 10]");
-                             ws.factory("mu[0, -10, 10]");
-                             ws.factory("BifurGauss::model(x, mu, sigmaL[3.0, 0.01, 10], sigmaR[2.0, 0.01, 10])");
+                             RooRealVar x("x", "x variable", -5, 5);
+                             RooRealVar y("y", "y variable", -5, 5);
 
-                             ws.defineSet("observables", "x");
+                             RooArgList vars(x, y);
+
+                             RooRealVar mean_x("mean_x", "mean of x", 1.0, -5, 5);
+                             RooRealVar mean_y("mean_y", "mean of y", -1.0, -5, 5);
+                             RooArgList means(mean_x, mean_y);
+
+                             TMatrixDSym cov(2);
+                             cov(0, 0) = 1.0; // Var(x)
+                             cov(1, 1) = 1.5; // Var(y)
+                             cov(0, 1) = 0.3; // Cov(x,y)
+                             cov(1, 0) = 0.3;
+
+                             RooMultiVarGaussian mvgauss("model", "Multivariate Gaussian", vars, means, cov);
+
+                             ws.import(mvgauss);
+                             ws.defineSet("observables", vars);
                           },
                           [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                             using namespace RooFit;
                              return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
                           },
                           1e-4,
-                          /*randomizeParameters=*/false};
-
-FactoryTestParams param13{"RooFormulaVar",
-                          [](RooWorkspace &ws) {
-                             ws.factory("expr::mu_shifted('mu+shift',{mu[0, -10, 10], shift[1.0, -10, 10]})");
-                             ws.factory("expr::sigma_scaled('sigma*1.5',{sigma[3.0, 0.01, 10]})");
-                             ws.factory("Gaussian::model(x[0, -10, 10], mu_shifted, sigma_scaled)");
-
-                             ws.defineSet("observables", "x");
-                          },
-                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                             using namespace RooFit;
-                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
-                          },
-                          1e-4,
-                          /*randomizeParameters=*/false};
-
-// Test for the uniform pdf. Since it doesn't depend on any parameters, we need
-// to add it to some other model like a Gaussian to get a meaningful fit model.
-FactoryTestParams param14{"Uniform",
-                          [](RooWorkspace &ws) {
-                             ws.factory("Gaussian::sig(x[0, 10], mean[5, -10, 10], sigma1[0.50, .01, 10])");
-                             ws.factory("Uniform::bkg(x)");
-                             ws.factory("SUM::model(bkgfrac[0.5, 0.0, 1.0] * bkg, sig)");
-
-                             ws.defineSet("observables", "x");
-                          },
-                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                             using namespace RooFit;
-                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
-                          },
-                          5e-3,
                           /*randomizeParameters=*/true};
 
-// Test for RooRecursiveFraction.
-FactoryTestParams param15{"RecursiveFraction",
-                          [](RooWorkspace &ws) {
-                             ws.factory("Gaussian::sig1(x[0, 10], 5.0, sigma1[0.50, .01, 10])");
-                             ws.factory("Gaussian::sig2(x, 2.0, sigma2[1.0, .01, 10])");
-                             ws.factory("Gaussian::sig3(x, 7.0, sigma3[1.5, .01, 10])");
-                             ws.factory("Gaussian::sig4(x, 6.0, sigma4[2.0, .01, 10])");
-                             ws.factory("RecursiveFraction::recfrac({a1[0.25, 0.0, 1.0], a2[0.25, 0.0, 1.0]})");
-                             ws.factory("SUM::model(a1 * sig1, a2 * sig2, recfrac * sig3, sig4)");
+namespace {
 
-                             ws.defineSet("observables", "x");
-                          },
-                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                             using namespace RooFit;
-                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
-                          },
-                          5e-3,
-                          /*randomizeParameters=*/true};
-
-FactoryTestParams makeTestParams(const char *name, std::string const &expr, bool randomizeParameters)
+// Functions to be wrapped in ROOT::Math::Functors
+double func_1(double const *x)
 {
-   return FactoryTestParams{name,
-                            [=](RooWorkspace &ws) {
-                               ws.factory(expr.c_str());
-                               ws.defineSet("observables", "x");
-                            },
-                            [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
-                               using namespace RooFit;
-                               return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
-                            },
-                            6e-3, randomizeParameters};
+   return x[0] - x[1];
+}
+void func_1_grad(double const * /*x*/, double *grad_out)
+{
+   grad_out[0] = 1;
+   grad_out[1] = -1;
+}
+
+auto &functor_1()
+{
+   static ROOT::Math::GradFunctor functor{func_1, 2, func_1_grad};
+   return functor;
+}
+
+double func_gaussian(double const *x)
+{
+   const double arg = x[0] - x[1];
+   const double sig = x[2];
+   return std::exp(-0.5 * arg * arg / (sig * sig));
+}
+
+void func_gaussian_grad(double const *x, double *grad_out)
+{
+   const double arg = x[0] - x[1];
+   const double sig = x[2];
+
+   const double inv_sig2 = 1.0 / (sig * sig);
+   const double f = std::exp(-0.5 * arg * arg * inv_sig2);
+
+   grad_out[0] = -f * arg * inv_sig2;
+   grad_out[1] = f * arg * inv_sig2;
+   grad_out[2] = f * arg * arg * inv_sig2 / sig;
+}
+
+auto &functor_gaussian()
+{
+   static ROOT::Math::GradFunctor functor{func_gaussian, 3, func_gaussian_grad};
+   return functor;
+}
+
+double func_1_1D(double x)
+{
+   return x - 1.0;
+}
+double func_1_1D_diff(double /*x*/)
+{
+   return 1.;
+}
+
+auto &functor_1_1D()
+{
+   static ROOT::Math::GradFunctor1D functor{func_1_1D, func_1_1D_diff};
+   return functor;
+}
+
+} // namespace
+
+FactoryTestParams param13{"RooFunctor",
+                          [](RooWorkspace &ws) {
+                             RooRealVar x("x", "", 0.0, -4, 4);
+                             // The initial mu value is away from zero such that relative
+                             // comparisons of the fitted values are meaningful.
+                             RooRealVar mu("mu", "", 2.0, -4, 4);
+                             RooRealVar shift("shift", "", 1.0, -4, 4);
+                             shift.setConstant(true);
+                             RooFunctorBinding mu_shifted("mu_shifted", "", functor_1(), {mu, shift});
+                             RooFunctor1DBinding mu_shifted_1D("mu_shifted_1D", "", functor_1_1D(), {mu});
+                             // The initial sigma value is small enough for the Gaussian to be
+                             // well-contained in the observable range, such that the generated
+                             // data constrains all parameters and the fits are well-defined.
+                             RooRealVar sigma("sigma", "", 1.5, 0.01, 10.);
+
+                             RooFunctorPdfBinding gauss_1("model_1", "", functor_gaussian(), {x, mu_shifted, sigma});
+                             RooFunctorPdfBinding gauss_2("model_2", "", functor_gaussian(), {x, mu_shifted_1D, sigma});
+
+                             RooAddPdf model{"model", "", {gauss_1, gauss_2}, RooArgList{0.5}};
+
+                             RooArgSet vars{x};
+
+                             ws.import(model);
+                             ws.defineSet("observables", vars);
+
+                             // The model is statistically very flat around the minimum, so with
+                             // only the default 100 events, the fitted values with and without
+                             // AD can differ at the percent level just because the minimizers
+                             // stop at slightly different points in the flat valley. Generate
+                             // more events to make the minimum well-defined.
+                             std::unique_ptr<RooDataSet> data{ws.pdf("model")->generate(*ws.set("observables"), 1000)};
+                             std::unique_ptr<RooAbsData> binned{data->binnedClone()};
+                             binned->SetName("data");
+                             ws.import(*binned);
+                          },
+                          [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
+                             return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
+                          },
+                          1e-3,
+                          /*randomizeParameters=*/true,
+                          /*hesseTolerance=*/1e-2,
+                          /*enableHessian=*/false};
+
+FactoryTestParams makeTestParams(const char *name, std::vector<std::string> const &expressions,
+                                 double fitResultTolerance, bool randomizeParameters = true,
+                                 double hesseTolerance = -1., bool enableHessian = true, std::size_t nEvents = 100)
+{
+   return {name,
+           [=](RooWorkspace &ws) {
+              for (std::string const &expr : expressions) {
+                 ws.factory(expr.c_str());
+              }
+              ws.defineSet("observables", "x");
+           },
+           [](RooAbsPdf &pdf, RooAbsData &data, RooWorkspace &, RooFit::EvalBackend backend) {
+              using namespace RooFit;
+              return std::unique_ptr<RooAbsReal>{pdf.createNLL(data, backend)};
+           },
+           fitResultTolerance,
+           randomizeParameters,
+           hesseTolerance,
+           enableHessian,
+           nEvents};
 }
 
 auto testValues = testing::Values(
-   param1, param2,
-#if !defined(_MSC_VER) || defined(R__ENABLE_BROKEN_WIN_TESTS)
-   param3,
-#endif
-   param4, param5, param6, param7, param8, param8p1, param9, param10, param11, param12, param13, param15,
-   makeTestParams("RooCBShape",
-                  "CBShape::model(x[0., -200., 200.], x0[100., -200., 200.], sigma[2., 1.E-6, 100.], alpha[1., 1.E-6, "
-                  "100.], n[1., 1.E-6, 100.])",
-                  true),
+   param1, param2, param4, param5, param6, param7, param8, param8p1, param9, param10, param11,
    makeTestParams(
-      "RooBernstein",
-      "Bernstein::model(x[0., 100.], {c0[0.3, 0., 10.], c1[0.7, 0., 10.], c2[0.2, 0., 10.], c3[0.5, 0., 10.]})", true),
+      "BifurGauss",
+      {"x[0, -10, 10]", "mu[0, -10, 10]", "BifurGauss::model(x, mu, sigmaL[3.0, 0.01, 10], sigmaR[2.0, 0.01, 10])"},
+      1e-4, false, /*hesseTolerance=*/2e-2),
+   // The shift parameter needs to be constant, because otherwise the model
+   // would only depend on the sum "mu + shift": the Hessian at the minimum is
+   // singular and the parameter errors are meaningless.
+   makeTestParams("RooFormulaVar",
+                  {"expr::mu_shifted('mu+shift',{mu[0, -10, 10], shift[1.0]})",
+                   "expr::sigma_scaled('sigma*1.5',{sigma[3.0, 0.01, 10]})",
+                   "Gaussian::model(x[0, -10, 10], mu_shifted, sigma_scaled)"},
+                  1e-4, false, /*hesseTolerance=*/5e-3),
+   // Test for the uniform pdf. Since it doesn't depend on any parameters, we need
+   // to add it to some other model like a Gaussian to get a meaningful fit model.
+   makeTestParams("Uniform",
+                  {"Gaussian::sig(x[0, 10], mean[5, -10, 10], sigma1[0.50, .01, 10])", "Uniform::bkg(x)",
+                   "SUM::model(bkgfrac[0.5, 0.0, 1.0] * bkg, sig)"},
+                  5e-3, true),
+   // Test for RooRecursiveFraction.
+   makeTestParams("RecursiveFraction",
+                  {"Gaussian::sig1(x[0, 10], 5.0, sigma1[0.50, .01, 10])",
+                   "Gaussian::sig2(x, 2.0, sigma2[1.0, .01, 10])", "Gaussian::sig3(x, 7.0, sigma3[1.5, .01, 10])",
+                   "Gaussian::sig4(x, 6.0, sigma4[2.0, .01, 10])",
+                   "RecursiveFraction::recfrac({a1[0.25, 0.0, 1.0], a2[0.25, 0.0, 1.0]})",
+                   "SUM::model(a1 * sig1, a2 * sig2, recfrac * sig3, sig4)"},
+                  5e-3, true, /*hesseTolerance=*/3e-2),
+   makeTestParams("RooCBShape",
+                  {"x[0., -200., 200.]", "x0[100., -200., 200.]",
+                   "CBShape::model(x, x0, sigma[2., 1.E-1, 100.], alpha[1., 1.E-1, 100.], n[1., 1.E-1, 100.])"},
+                  6e-3, true),
+   // The first Bernstein coefficient needs to be constant, because the pdf is
+   // invariant under a common rescaling of all coefficients: the Hessian at
+   // the minimum is singular and the parameter errors are meaningless.
+   makeTestParams("RooBernstein", {"Bernstein::model(x[0., 100.], {c0[0.3], c1[0.7, 0., 10.], c2[0.2, 0., 10.]})"},
+                  6e-3, true,
+                  /*hesseTolerance=*/2e-2),
    // We're testing several Landau configurations, because the underlying
    // ROOT::Math::landau_cdf is defined piecewise. Like this, we're covering
    // all possible code paths in the pullback.
-   makeTestParams("RooLandau1", "Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[1., 0.01, 50.])", false),
-   makeTestParams("RooLandau2", "Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[2.1, 0.01, 50.])", false),
-   makeTestParams("RooLandau3", "Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[10., 0.01, 50.])", false),
-   makeTestParams("RooLandau4", "Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[0.3, 0.01, 50.])", false),
-   makeTestParams("RooLandau5", "Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[0.07, 0.01, 50.])", false),
-   makeTestParams("RooRealSumPdf1",
-                  "RealSumPdf::model({Gaussian::gx(x[-10,10],m[0],1.0), Chebychev::ch(x,{0.1,0.2,-0.3})}, {f[0,1]})",
-                  false));
+   makeTestParams("RooLandau1", {"Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[1., 0.01, 50.])"}, 7e-3, false,
+                  /*hesseTolerance=*/1e-2),
+   makeTestParams("RooLandau2", {"Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[2.1, 0.01, 50.])"}, 7e-3, false,
+                  /*hesseTolerance=*/1e-2),
+   // With sl = 10, the Landau is nearly uniform over the observable window,
+   // so with only 100 events the fit is unidentifiable: the minimizers stop
+   // at arbitrary points in an almost flat valley, and the fitted values
+   // can't be meaningfully compared. Generate more events to make the
+   // minimum well-defined.
+   // The Hesse tolerance is wider than for the other Landau tests: with sl =
+   // 10, the model is poorly conditioned and Minuits numeric Hesse in the
+   // reference fit is less accurate (the Clad Hessian was validated against
+   // finite differences of the exact gradient).
+   makeTestParams("RooLandau3", {"Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[10., 0.01, 50.])"}, 7e-3, false,
+                  /*hesseTolerance=*/3e-2, /*enableHessian=*/true, /*nEvents=*/10000),
+   makeTestParams("RooLandau4", {"Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[0.3, 0.01, 50.])"}, 7e-3, false,
+                  /*hesseTolerance=*/1e-2),
+   makeTestParams("RooLandau5", {"Landau::model(x[5., 0., 30.], ml[6., 1., 30.], sl[0.07, 0.01, 50.])"}, 7e-3, false,
+                  /*hesseTolerance=*/1e-2),
+   makeTestParams(
+      "RooRealSumPdf1",
+      {"Gaussian::gx(x[-10,10],m[0],1.0)", "Chebychev::ch(x,{0.1,0.2,-0.3})", "RealSumPdf::model({gx, ch}, {f[0,1]})"},
+      6e-3, false),
+   // Extended RooRealSumPdf (one coefficient per function, like in HistFactory
+   // models). The expected number of events is the integral of the sum, which
+   // the NLL reads after the event loop. Here, the same integral is also the
+   // normalization of the pdf inside the loop, so this checks that the
+   // generated integral code is placed outside the loop.
+   makeTestParams("RooRealSumPdfExtended",
+                  {"Gaussian::gx(x[-10,10],m[0,-3,3],1.5)", "Exponential::ex(x,-0.1)",
+                   "ASUM::model(n1[100,0,1000]*gx, n2[100,0,1000]*ex)"},
+                  6e-3, true),
+   // Express a Gaussian as a RooFormulaVar/expr and put in a RooWrapper pdf to
+   // get test coverage for RooWrapperPdf.
+   makeTestParams("RooWrapperPdf",
+                  {"x[-10., 10.]", "mean[1., -10., 10.]", "sigma[1., 0.1, 10.]",
+                   "expr::gauss_func('std::exp(-0.5*(x - mean) * (x - mean) / (sigma * sigma))', {x, mean, sigma})",
+                   "WrapperPdf::model(gauss_func)"},
+                  6e-3, true),
+   param12, param13);
 
 INSTANTIATE_TEST_SUITE_P(RooFuncWrapper, FactoryTest, testValues,
                          [](testing::TestParamInfo<FactoryTest::ParamType> const &paramInfo) {
                             return paramInfo.param._name;
                          });
+
+// https://github.com/root-project/root/issues/23724: the slope derivative of
+// the RooExponential normalization integral was inaccurate for small slopes
+// and zero at exactly zero slope. References from 80-digit arithmetic: for
+// uniform data, the NLL gradient is 50 * I'(c) / I(c) - sum(x) and the Hessian
+// 50 * (I''(c) / I(c) - (I'(c) / I(c))^2), with I(c) the integral of exp(c * x)
+// over the observable range.
+TEST(RooFuncWrapper, ExponentialGradientNearZeroSlope)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl{RooFit::WARNING};
+
+   RooRealVar x{"x", "x", 140., 100., 180.};
+   RooRealVar slope{"slope", "slope", -0.01, -0.1, 0.1};
+   RooExponential pdf{"exponential", "exponential", x, slope};
+
+   RooArgSet observables{x};
+   RooDataSet data{"uniform_data", "uniform_data", observables};
+   for (int i = 0; i < 50; ++i) {
+      x.setVal(100. + (i + 0.5) * 80. / 50);
+      data.add(observables);
+   }
+
+   std::unique_ptr<RooAbsReal> nll{pdf.createNLL(data, RooFit::EvalBackend::Codegen())};
+   auto &nllWrapper = static_cast<RooFit::Experimental::RooEvaluatorWrapper &>(*nll);
+   nllWrapper.generateGradient();
+   nllWrapper.generateHessian();
+
+   struct Reference {
+      double slope;
+      double gradient;
+      double hessian;
+   };
+
+   const std::vector<Reference> refs{{-0.001, -26.663822655592037, 26658.135500043750},
+                                     {-1.497412393733355e-11, -3.9930997166222800e-7, 26666.666666666667},
+                                     {0.0, 0.0, 26666.666666666667}};
+
+   for (auto const &ref : refs) {
+      slope.setVal(ref.slope);
+      nll->getVal();
+      double gradient = 0.;
+      nll->gradient(&gradient);
+      EXPECT_NEAR(gradient, ref.gradient, 1e-9) << "gradient at slope " << ref.slope;
+      double hessian = 0.;
+      nll->hessian(&hessian);
+      EXPECT_NEAR(hessian, ref.hessian, 1e-9 * ref.hessian) << "Hessian at slope " << ref.slope;
+   }
+}

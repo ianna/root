@@ -34,25 +34,19 @@ public:
                  std::vector<ROOT::Fit::ParameterSettings> &parameters, LikelihoodMode likelihoodMode,
                  LikelihoodGradientMode likelihoodGradientMode);
 
+   void initMinimizer(ROOT::Math::Minimizer &, RooMinimizer *context) override;
+
    /// Overridden from RooAbsMinimizerFcn to include gradient strategy synchronization.
-   bool Synchronize(std::vector<ROOT::Fit::ParameterSettings> &parameter_settings) override;
+   bool Synchronize(std::vector<ROOT::Fit::ParameterSettings> &parameters) override;
 
-   // used inside Minuit:
-   inline bool returnsInMinuit2ParameterSpace() const { return _gradient->usesMinuitInternalValues(); }
-
-   inline void setOptimizeConstOnFunction(RooAbsArg::ConstOpCode opcode, bool doAlsoTrackingOpt) override
-   {
-      applyToLikelihood([&](auto &l) { l.constOptimizeTestStatistic(opcode, doAlsoTrackingOpt); });
-   }
-
-   ROOT::Math::IMultiGenFunction *getMultiGenFcn() override { return _multiGenFcn.get(); }
+   bool returnsInMinuit2ParameterSpace() const { return _gradient->usesMinuitInternalValues(); }
 
    double operator()(const double *x) const;
 
    /// IMultiGradFunction overrides necessary for Minuit
    void Gradient(const double *x, double *grad) const;
    void GradientWithPrevResult(const double *x, double *grad, double *previous_grad, double *previous_g2,
-                               double *previous_gstep) const;
+                               double *previous_gstep, double fValAtX) const;
 
    inline std::string getFunctionName() const override { return _likelihood->GetName(); }
 
@@ -85,7 +79,7 @@ private:
    std::unique_ptr<LikelihoodGradientWrapper> _gradient;
    mutable bool _calculatingGradient = false;
 
-   mutable std::shared_ptr<WrapperCalculationCleanFlags> _calculationIsClean;
+   std::shared_ptr<WrapperCalculationCleanFlags> _calculationIsClean;
 
    mutable std::vector<double> _minuitInternalX;
    mutable std::vector<double> _minuitExternalX;
@@ -93,8 +87,6 @@ private:
    // currently setting this is not supported, so it doesn't happen.
    mutable bool offsets_reset_ = false;
    void syncOffsets() const;
-
-   std::unique_ptr<ROOT::Math::IMultiGradFunction> _multiGenFcn;
 
    mutable bool _minuitInternalRooFitXMismatch = false;
 };

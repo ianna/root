@@ -47,7 +47,6 @@
 #include "TVirtualPad.h"
 #include "TVirtualPerfStats.h"
 #include "strlcpy.h"
-#include "snprintf.h"
 
 #include "TBranchIMTHelper.h"
 
@@ -77,7 +76,6 @@ See also specialized branches:
  - TBranchClones in case the branch is an array of clone objects
 */
 
-ClassImp(TBranch);
 
 
 
@@ -1185,7 +1183,7 @@ Int_t TBranch::FlushOneBasket(UInt_t ibasket)
    if (fDirectory && fBaskets.GetEntriesFast()) {
       TBasket *basket = (TBasket*)fBaskets.UncheckedAt(ibasket);
 
-      if (basket) {
+      if (basket && !basket->IsZombie()) {
          if (basket->GetNevBuf()
              && fBasketSeek[ibasket]==0) {
             // If the basket already contains entry we need to close it out.
@@ -1712,6 +1710,14 @@ Int_t TBranch::GetEntry(Long64_t entry, Int_t getall)
 
    TBasket *basket; // will be initialized in the if/then clauses.
    Long64_t first;
+
+   if (R__unlikely(fExtraBasket)) {
+      // Probably an interleaved call with te experimental bulk API, which has left an orphaned extra basket. We remove
+      // it because we cannot create a local TBuffer to hold its data, and there is no immediate use for it.
+      assert(fExtraBasket->GetBufferRef() == nullptr);
+      delete fExtraBasket;
+      fExtraBasket = nullptr;
+   }
 
    Int_t result = GetBasketAndFirst(basket, first, nullptr);
    if (R__unlikely(result < 0)) { return result + 1; }
@@ -2739,11 +2745,11 @@ void TBranch::SetAutoDelete(bool autodel)
 /// Set the basket size
 /// The function makes sure that the basket size is greater than fEntryOffsetlen
 
-void TBranch::SetBasketSize(Int_t buffsize)
+void TBranch::SetBasketSize(Int_t bufsize)
 {
    Int_t minsize = 100 + fName.Length();
-   if (buffsize < minsize+fEntryOffsetLen) buffsize = minsize+fEntryOffsetLen;
-   fBasketSize = buffsize;
+   if (bufsize < minsize+fEntryOffsetLen) bufsize = minsize+fEntryOffsetLen;
+   fBasketSize = bufsize;
    TBasket *basket = (TBasket*)fBaskets[fWriteBasket];
    if (basket) {
       basket->AdjustSize(fBasketSize);
@@ -3137,6 +3143,14 @@ void TBranch::Streamer(TBuffer& b)
       }
       fBasketEntry = new Long64_t[fMaxBaskets];
       b >> n;
+      if (n > fMaxBaskets) {
+         Error("Streamer",
+               "Inconsistent number of baskets. This basket cannot be read. Read %d for the actual number of baskets "
+               "while we read %d as the value of fMaxBaskets.",
+               n, fMaxBaskets);
+         MakeZombie();
+         return;
+      }
       for (i=0;i<n;i++) {b >> ijunk; fBasketEntry[i] = ijunk;}
       fBasketBytes = new Int_t[fMaxBaskets];
       if (v > 4) {

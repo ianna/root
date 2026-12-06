@@ -37,10 +37,6 @@ A list tree can generate the following events:
 
 */
 
-
-#include <cstdlib>
-#include <iostream>
-
 #include "TClass.h"
 #include "TGListTree.h"
 #include "TGPicture.h"
@@ -62,7 +58,10 @@ A list tree can generate the following events:
 #include "TVirtualX.h"
 #include "RConfigure.h"
 #include "strlcpy.h"
-#include "snprintf.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
 
 Pixel_t          TGListTree::fgGrayPixel = 0;
 const TGFont    *TGListTree::fgDefaultFont = nullptr;
@@ -77,9 +76,6 @@ const TGPicture *TGListTree::fgCheckedPic = nullptr;
 const TGPicture *TGListTree::fgUncheckedPic = nullptr;
 
 
-ClassImp(TGListTreeItem);
-ClassImp(TGListTreeItemStd);
-ClassImp(TGListTree);
 
 /******************************************************************************/
 /******************************************************************************/
@@ -224,15 +220,19 @@ Bool_t TGListTreeItemStd::HasUnCheckedChild(Bool_t first)
 
 void TGListTreeItemStd::UpdateState()
 {
+   const TGPicture *pic1 = nullptr, *pic2 = nullptr;
    if ((!fChecked && HasCheckedChild(kTRUE)) ||
        (fChecked && HasUnCheckedChild(kTRUE))) {
-      SetCheckBoxPictures(gClient->GetPicture("checked_dis_t.xpm"),
-                          gClient->GetPicture("unchecked_dis_t.xpm"));
+      pic1 = gClient->GetPicture("checked_dis_t.xpm");
+      pic2 = gClient->GetPicture("unchecked_dis_t.xpm");
    }
    else {
-      SetCheckBoxPictures(gClient->GetPicture("checked_t.xpm"),
-                          gClient->GetPicture("unchecked_t.xpm"));
+      pic1 = gClient->GetPicture("checked_t.xpm");
+      pic2 = gClient->GetPicture("unchecked_t.xpm");
    }
+   SetCheckBoxPictures(pic1, pic2);
+   gClient->FreePicture(pic1);
+   gClient->FreePicture(pic2);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -578,7 +578,7 @@ Bool_t TGListTree::HandleButton(Event_t *event)
 //                              fCanvas->GetContainer()->GetHeight());
          // choose page size either 1/5 of viewport or 5 lines (90)
          Int_t r = fCanvas->GetViewPort()->GetHeight() / 5;
-         page = TMath::Min(r, 90);
+         page = std::min(r, 90);
       }
    }
 
@@ -1314,10 +1314,10 @@ void TGListTree::AdjustPosition(TGListTreeItem *item)
       vh = fCanvas->GetVScrollbar()->GetPosition()+(Int_t)fViewPort->GetHeight();
 
       if (y<fCanvas->GetVScrollbar()->GetPosition()) {
-         v = TMath::Max(0,y-(Int_t)fViewPort->GetHeight()/2);
+         v = std::max(0,y-(Int_t)fViewPort->GetHeight()/2);
          fCanvas->SetVsbPosition(v);
       } else if (y+(Int_t)it->fHeight>vh) {
-         v = TMath::Min((Int_t)GetHeight()-(Int_t)fViewPort->GetHeight(),
+         v = std::min((Int_t)GetHeight()-(Int_t)fViewPort->GetHeight(),
                         y+(Int_t)it->fHeight-(Int_t)fViewPort->GetHeight()/2);
          if (v<0) v = 0;
          fCanvas->SetVsbPosition(v);
@@ -1650,7 +1650,7 @@ void TGListTree::DrawItemName(Handle_t id, TGListTreeItem *item)
 
    if (fColorMode != 0 && item->HasColor()) {
       UInt_t width = TextWidth(item->GetText());
-      gVirtualX->SetForeground(fColorGC, TColor::Number2Pixel(item->GetColor()));
+      gVirtualX->SetForeground(fColorGC, TVirtualX::Number2Pixel(item->GetColor()));
       if (fColorMode & kColorUnderline) {
          Int_t y = item->fYtext-pos.fY + FontAscent() + 2;
          gVirtualX->DrawLine(id, fColorGC, item->fXtext, y,
@@ -2554,7 +2554,7 @@ const TGGC &TGListTree::GetColorGC()
 const TGPicture *TGListTree::GetOpenPic()
 {
    if (!fgOpenPic)
-      fgOpenPic = gClient->GetPicture("ofolder_t.xpm");
+      fgOpenPic = gClient->GetPictureOrEmpty("ofolder_t.xpm");
    ((TGPicture *)fgOpenPic)->AddReference();
    return fgOpenPic;
 }
@@ -2565,7 +2565,7 @@ const TGPicture *TGListTree::GetOpenPic()
 const TGPicture *TGListTree::GetClosedPic()
 {
    if (!fgClosedPic)
-      fgClosedPic = gClient->GetPicture("folder_t.xpm");
+      fgClosedPic = gClient->GetPictureOrEmpty("folder_t.xpm");
    ((TGPicture *)fgClosedPic)->AddReference();
    return fgClosedPic;
 }
@@ -2576,7 +2576,7 @@ const TGPicture *TGListTree::GetClosedPic()
 const TGPicture *TGListTree::GetCheckedPic()
 {
    if (!fgCheckedPic)
-      fgCheckedPic = gClient->GetPicture("checked_t.xpm");
+      fgCheckedPic = gClient->GetPictureOrEmpty("checked_t.xpm");
    ((TGPicture *)fgCheckedPic)->AddReference();
    return fgCheckedPic;
 }
@@ -2587,7 +2587,7 @@ const TGPicture *TGListTree::GetCheckedPic()
 const TGPicture *TGListTree::GetUncheckedPic()
 {
    if (!fgUncheckedPic)
-      fgUncheckedPic = gClient->GetPicture("unchecked_t.xpm");
+      fgUncheckedPic = gClient->GetPictureOrEmpty("unchecked_t.xpm");
    ((TGPicture *)fgUncheckedPic)->AddReference();
    return fgUncheckedPic;
 }
@@ -2747,6 +2747,7 @@ void TGListTree::UpdateChecked(TGListTreeItem *item, Bool_t redraw)
 {
    if (fAutoCheckBoxPic == kFALSE) return;
 
+   const TGPicture *pic1 = nullptr, *pic2 = nullptr;
    TGListTreeItem *parent;
    TGListTreeItem *current;
    current = item->GetFirstChild();
@@ -2755,27 +2756,32 @@ void TGListTree::UpdateChecked(TGListTreeItem *item, Bool_t redraw)
    while (parent && parent->HasCheckBox()) {
       if ((!parent->IsChecked() && parent->HasCheckedChild(kTRUE)) ||
           (parent->IsChecked() && parent->HasUnCheckedChild(kTRUE))) {
-         parent->SetCheckBoxPictures(fClient->GetPicture("checked_dis_t.xpm"),
-                                     fClient->GetPicture("unchecked_dis_t.xpm"));
+         pic1 = fClient->GetPicture("checked_dis_t.xpm");
+         pic2 = fClient->GetPicture("unchecked_dis_t.xpm");
       }
       else {
-         parent->SetCheckBoxPictures(fClient->GetPicture("checked_t.xpm"),
-                                     fClient->GetPicture("unchecked_t.xpm"));
+         pic1 = fClient->GetPicture("checked_t.xpm");
+         pic2 = fClient->GetPicture("unchecked_t.xpm");
       }
+      parent->SetCheckBoxPictures(pic1, pic2);
+      fClient->FreePicture(pic1);
+      fClient->FreePicture(pic2);
       parent = parent->GetParent();
       if (parent && fCheckMode == kRecursive) {
+         pic1 = fClient->GetPicture("checked_t.xpm");
+         pic2 = fClient->GetPicture("unchecked_t.xpm");
          if (!parent->IsChecked() && parent->GetFirstChild() &&
              !parent->GetFirstChild()->HasUnCheckedChild()) {
-            parent->SetCheckBoxPictures(fClient->GetPicture("checked_t.xpm"),
-                                        fClient->GetPicture("unchecked_t.xpm"));
+            parent->SetCheckBoxPictures(pic1, pic2);
             parent->CheckItem(kTRUE);
          }
          else if (parent->IsChecked() && parent->GetFirstChild() &&
                   !parent->GetFirstChild()->HasCheckedChild()) {
-            parent->SetCheckBoxPictures(fClient->GetPicture("checked_t.xpm"),
-                                        fClient->GetPicture("unchecked_t.xpm"));
+            parent->SetCheckBoxPictures(pic1, pic2);
             parent->CheckItem(kFALSE);
          }
+         fClient->FreePicture(pic1);
+         fClient->FreePicture(pic2);
       }
    }
    if (redraw) {

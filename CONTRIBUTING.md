@@ -4,7 +4,7 @@ Thank you for your interest in contributing to ROOT!  We strongly welcome and ap
 This short guide tries to make contributing as quick and painless as possible.
 
 > [!NOTE]
-> These guidelines should be applicable to most contributes. At the same time, these are not 'one-size-fits-all' rules,
+> These guidelines should be applicable to most contributions. At the same time, these are not 'one-size-fits-all' rules,
 > and there might be cases where diverging from these guidelines is warranted. If you are unsure about how to structure
 > your contribution, don't hesitate to reach out! We are always happy to provide help and feedback.
 
@@ -16,7 +16,7 @@ The primary branch for development is `master`.
 
 > [!IMPORTANT]
 > We require PRs to cleanly apply to master without a merge commit, i.e. through "fast-forward".
-> Please follow the [coding conventions](https://root.cern.ch/coding-conventions), as this is a simple item for
+> Please follow the [coding conventions](https://root.cern/contribute/coding_conventions/), as this is a simple item for
 > reviewers to otherwise get stuck on.
 > To make your (and our own) life easier, we provide a
 > [`clang-format` configuration file](https://github.com/root-project/root/blob/master/.clang-format) as well
@@ -43,11 +43,11 @@ This allows us to revert changes when needed, without affecting anything else.
 
 > [!TIP]
 > Enable the CMake build option `dev=ON` to enable extra checks that are normally off. Most notably, this will turn
-> compiler warnings into errors, preventing you from accidentally push code that causes warnings.
+> compiler warnings into errors, preventing you from accidentally pushing code that causes warnings.
 
 ### Your Commit Message
 
-The commit summary (i.e. the first line of the commit message) should be preceded by the a tag indicating the scope of
+The commit summary (i.e. the first line of the commit message) should be preceded by a tag indicating the scope of
 ROOT that is affected by your commit, in square brackets. Most tags are self-describing (e.g., `[tree]` indicates a
 change to TTree, `[RF]` indicates a change to RooFit). If you are unsure about which scope tags to use, we are happy to
 point you in the right direction! See also the [commit log](https://github.com/root-project/root/commits/master/) for
@@ -77,7 +77,7 @@ The commit message should be wrapped at 72 characters.
 
 The title of your PR follows the same principle as the commit summary. If your PR only involves one commit, you can
 reuse this summary. For non-functional changes (e.g. to the documentation) or changes for which you want to
-**temporarily** prevent Jenkins from being triggered (e.g., for a draft PR), use `[skip-CI]` as the first tag.
+**temporarily** prevent the Github CI from being triggered (e.g., for a draft PR), use `[skip-CI]` as the first tag.
 Note that for functional changes this tag needs to be removed and it has to pass the CI before merging to ensure
 the change does not break anything.
 
@@ -93,18 +93,25 @@ Once a PR is created, a member of the ROOT team will review it as quickly as pos
 ROOT community, it may be beneficial to add a suggested reviewer to the PR in order to get quicker attention.
 Please ping people :wave: should you not get timely feedback, for instance with `@root-project/core ping!`
 
+> [!IMPORTANT]
+> For compatibility with our CI, you should create your PR with a **branch name different from `master`**.
+> The branch name should ideally reflect the work being done in the PR, but this is not a hard requirement.
+
+The ROOT project values the time you invested to contribute and welcomes PRs. However, be mindful about the number of PRs you submit. Submitting multiple PRs in a short time span may result in immediate closure of all of them. As a good rule of thumb: keep at most 2 PRs open, work through the review process with one of the maintainers, wait for one of your PRs to be closed before submitting another one.
+
+Also, please note that repeatedly pinging us about your PR will not speed up the review process, and in extreme cases might lead a reviewer to close your PR without further question. For urgent matters related to existing collaborations, please reach out via one of the official channels of the project.
+
 ## Tests
 
 As you contribute code, this code will likely fix an issue or add a feature.
 Whatever it is: this requires you to add a new test, or to extend an existing test. Depending on the size and complexity
 of this test, it exists either in the `test/` subdirectory of each part of ROOT (see for instance
-[`tree/dataframe/test`](https://github.com/root-project/root/tree/master/tree/dataframe/test)), or in
-[roottest](https://github.com/root-project/roottest.git). Tests in `test/` subdirectories are unit tests, mostly based on
+[`tree/dataframe/test`](https://github.com/root-project/root/tree/master/tree/dataframe/test)), or in the
+[roottest](https://github.com/root-project/root/tree/master/roottest) directory.
+Tests in `test/` subdirectories are unit tests, mostly based on
 [Google Test](https://github.com/google/googletest) and easily extended. Tests in
-[roottest](https://github.com/root-project/roottest.git) are more involved (e.g., tests requiring custom dictionaries or
-data files). When you create a branch in the main ROOT repository (i.e., this repository) and add a test to `roottest`,
-make sure to do this under the same branch name (and open a PR for it). Our CI infrastructure automatically picks up the
-changes defined in the `roottest` PR based on this branch name, and uses that for testing your PR here.
+[roottest](https://github.com/root-project/root/tree/master/roottest) are more involved (e.g., tests requiring custom dictionaries or
+data files).
 
 ## Continuous Integration
 
@@ -113,13 +120,12 @@ strongly encourage new developers to [run the tests](https://root.cern/for_devel
 _before_ submitting a pull request.
 
 ROOT has automated CI tests :cop: that are used for pull requests:
-- *Build and test*: a [Jenkins-based CI workflow](https://github.com/phsft-bot/build-configuration/blob/master/README.md)
-    as well as a GitHub Actions CI workflow tests PRs automatically; only a
+- *Build and test*: a GitHub Actions CI workflow tests PRs automatically; only a
     [project member](https://github.com/orgs/root-project/people) is allowed to initiate this build.
     The results are posted to the pull request.
     Compared to ROOT's nightly builds, PRs are tested with less tests, on less platforms.
 - *Linting check*: `ruff` automatically checks that a PR adheres to the project's
-    [style guide](https://github.com/root-project/root/blob/master/.ruff.toml).
+    [style guide](https://github.com/root-project/root/blob/master/ruff.toml).
     If any linting violations are found, it provides you with a detailed report that you should address in your PR.
 - *Formatting check*: 
     - `clang-format`: automatically checks that a PR
@@ -134,3 +140,19 @@ Some tests are run only outside the PR testing system:
 we might come back to you with additional reports after your contribution was merged.
 
 Thank you for reading this; and even more: thank you :bouquet: for considering to contribute!
+
+## AI-assisted coding disclosure
+
+Contributors are required to disclose whether the proposed changes (code or otherwise) were, in part or completely, automatically generated
+by an LLM / "AI agent".
+
+The changes must in all cases have been *thoroughly reviewed and understood* by the contributor, who has full responsibility over them.
+
+Please avoid proposing LLM-generated changes as-is without a full review and understanding, as this disrespects
+the reviewers' time and may cause your future contributions to be automatically rejected if reiterated.
+
+Likewise, PR comments and any sort of engagement with other contributors must not be parroting LLMs or chatbots.
+At the reviewers' discretion, PRs suspected to contain low-effort copy-pasting from LLM tools may be closed.
+
+In short, a tacit agreement of mutual respect is expected from all parties involved.
+

@@ -37,7 +37,6 @@
 namespace RooBatchCompute {
 
 namespace CudaInterface {
-class CudaEvent;
 class CudaStream;
 } // namespace CudaInterface
 
@@ -58,11 +57,26 @@ public:
    void setCudaStream(CudaInterface::CudaStream *cudaStream) { _cudaStream = cudaStream; }
    CudaInterface::CudaStream *cudaStream() const { return _cudaStream; }
 
+   /// Number of threads to use for CPU batch computations and reductions.
+   /// Values smaller than two mean single-threaded evaluation. The CPU
+   /// backend may still evaluate small batches single-threaded to avoid
+   /// scheduling overhead.
+   void setNThreads(int nThreads) { _nThreads = nThreads; }
+   int nThreads() const { return _nThreads; }
+
 private:
    CudaInterface::CudaStream *_cudaStream = nullptr;
+   int _nThreads = 1;
 };
 
-enum class Architecture { AVX512, AVX2, AVX, SSE4, GENERIC, CUDA };
+enum class Architecture {
+   AVX512,
+   AVX2,
+   AVX,
+   SSE4,
+   GENERIC,
+   CUDA
+};
 
 enum Computer {
    AddPdf,
@@ -83,6 +97,7 @@ enum Computer {
    Gamma,
    GaussModelExpBasis,
    Gaussian,
+   LogGaussian,
    Identity,
    Johnson,
    Landau,
@@ -90,11 +105,13 @@ enum Computer {
    LognormalStandard,
    NegativeLogarithms,
    NormalizedPdf,
+   LogNormalizedPdf,
    Novosibirsk,
    Poisson,
    Polynomial,
    Power,
    ProdPdf,
+   LogProdPdf,
    Ratio,
    TruthModelExpBasis,
    TruthModelSinBasis,
@@ -162,24 +179,34 @@ public:
 class RooBatchComputeInterface {
 public:
    virtual ~RooBatchComputeInterface() = default;
+
+   /// Compute the values for a batch of events.
+   ///
+   /// The extra args (the last parameter) are read-only inputs for all
+   /// computers except `NormalizedPdf` and `LogNormalizedPdf`, which use the
+   /// first three as output parameters for their evaluation error counters.
+   /// In the CUDA implementation, these outputs are read back from the device
+   /// *asynchronously*: they only arrive in the caller's span with the next
+   /// synchronizeCudaStream() call on the stream of the passed config. The
+   /// memory backing the extra args of such a call must therefore stay valid
+   /// until that synchronization, so it must not live on the caller's stack.
    virtual void compute(Config const &cfg, Computer, std::span<double> output, VarSpan, ArgSpan) = 0;
 
    virtual double reduceSum(Config const &cfg, InputArr input, size_t n) = 0;
+   /// Reduce the probabilities to the negative log-likelihood. With
+   /// `logProbas`, the probabilities are given as logarithms.
    virtual ReduceNLLOutput reduceNLL(Config const &cfg, std::span<const double> probas, std::span<const double> weights,
-                                     std::span<const double> offsetProbas) = 0;
+                                     std::span<const double> offsetProbas, bool logProbas) = 0;
 
    virtual Architecture architecture() const = 0;
    virtual std::string architectureName() const = 0;
 
    virtual std::unique_ptr<AbsBufferManager> createBufferManager() const = 0;
 
-   virtual CudaInterface::CudaEvent *newCudaEvent(bool forTiming) const = 0;
    virtual CudaInterface::CudaStream *newCudaStream() const = 0;
-   virtual void deleteCudaEvent(CudaInterface::CudaEvent *) const = 0;
    virtual void deleteCudaStream(CudaInterface::CudaStream *) const = 0;
-   virtual void cudaEventRecord(CudaInterface::CudaEvent *, CudaInterface::CudaStream *) const = 0;
-   virtual void cudaStreamWaitForEvent(CudaInterface::CudaStream *, CudaInterface::CudaEvent *) const = 0;
-   virtual bool cudaStreamIsActive(CudaInterface::CudaStream *) const = 0;
+   /// Wait until all work that was enqueued on the stream has completed.
+   virtual void synchronizeCudaStream(CudaInterface::CudaStream *) const = 0;
 };
 
 /**
@@ -224,11 +251,14 @@ inline double reduceSum(Config cfg, InputArr input, size_t n)
 }
 
 inline ReduceNLLOutput reduceNLL(Config cfg, std::span<const double> probas, std::span<const double> weights,
-                                 std::span<const double> offsetProbas)
+                                 std::span<const double> offsetProbas, bool logProbas = false)
 {
    auto dispatch = cfg.useCuda() ? dispatchCUDA : dispatchCPU;
-   return dispatch->reduceNLL(cfg, probas, weights, offsetProbas);
+   return dispatch->reduceNLL(cfg, probas, weights, offsetProbas, logProbas);
 }
+
+std::string getBatchComputeChoice();
+void setBatchComputeChoice(std::string const &value);
 
 } // End namespace RooBatchCompute
 
