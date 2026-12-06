@@ -137,5 +137,58 @@ With RDataFrame advanced analyses can be executed on large amounts of data. Thes
 | df106_HiggsToFourLeptons.C | df106_HiggsToFourLeptons.py | The Higgs to four lepton analysis from the ATLAS Open Data release of 2020. |
 | | df107_SingleTopAnalysis.py | A single top analysis using the ATLAS Open Data release of 2020. |
 
+---
+
+# Examples
+
+<div class="tabs">
+
+### C++ Tutorials
+
+- **Basic Examples:**
+  - [df000_simple.C](df000_simple.C)
+  - [df001_introduction.C](df001_introduction.C)
+  - [df002_dataModel.C](df002_dataModel.C)
+  - [df003_profiles.C](df003_profiles.C)
+  - [df004_cutFlowReport.C](df004_cutFlowReport.C)
+  - [df005_fillAnyObject.C](df005_fillAnyObject.C)
+  - [df006_ranges.C](df006_ranges.C)
+  - [df007_snapshot.C](df007_snapshot.C)
+  - [df008_createDataSetFromScratch.C](df008_createDataSetFromScratch.C)
+  - [df009_FromScratchVSTTree.C](df009_FromScratchVSTTree.C)
+
+- **Advanced Examples:**
+  - [df010_trivialDataSource.C](df010_trivialDataSource.C)
+  - [df012_DefinesAndFiltersAsStrings.C](df012_DefinesAndFiltersAsStrings.C)
+  - [df013_InspectAnalysis.C](df013_InspectAnalysis.C)
+  - [df014_CSVDataSource.C](df014_CSVDataSource.C)
+  - [df015_LazyDataSource.C](df015_LazyDataSource.C)
+  - [df016_vecOps.C](df016_vecOps.C)
+  - [df017_vecOpsHEP.C](df017_vecOpsHEP.C)
+
+---
+
+### Python Tutorials
+
+- **Basic Examples:**
+  - [df000_simple.py](df000_simple.py)
+  - [df001_introduction.py](df001_introduction.py)
+  - [df002_dataModel.py](df002_dataModel.py)
+  - [df003_profiles.py](df003_profiles.py)
+  - [df004_cutFlowReport.py](df004_cutFlowReport.py)
+  - [df006_ranges.py](df006_ranges.py)
+  - [df007_snapshot.py](df007_snapshot.py)
+
+- **Advanced Examples:**
+  - [df008_createDataSetFromScratch.py](df008_createDataSetFromScratch.py)
+  - [df010_trivialDataSource.py](df010_trivialDataSource.py)
+  - [df012_DefinesAndFiltersAsStrings.py](df012_DefinesAndFiltersAsStrings.py)
+  - [df014_CSVDataSource.py](df014_CSVDataSource.py)
+  - [df016_vecOps.py](df016_vecOps.py)
+  - [df017_vecOpsHEP.py](df017_vecOpsHEP.py)
+
+</div>
+
+
 \anchor df_alltutorials
 @}
